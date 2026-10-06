@@ -136,3 +136,6 @@ backend/ml_trajectory/**/__pycache__/
 # merge" on these binary files and abort, or silently discard a freshly-
 # promoted model. Never track these; each environment has its own.
 backend/ml_trajectory/artifacts/
+
+# reorg 2026-10-06
+*.pid
