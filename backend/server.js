@@ -1,6 +1,7 @@
 const config = require('./config');
 const logger = require('./logger');
 require("./utils/runtimeStats").install(); // [2026-10-06] log-only upstream request counts + event-loop lag
+const { upstreamUserAgent } = require('./utils/userAgent');
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const compression = require('compression');
@@ -447,7 +448,7 @@ app.get('/api/flight-details/:hex/:callsign', async (req, res) => {
 
         // d. [Photos] Planespotters
         fetch(`https://api.planespotters.net/pub/photos/hex/${encodeURIComponent(hex)}`, {
-            headers: { 'User-Agent': 'AEROSTRAT/5.0' },
+            headers: { 'User-Agent': upstreamUserAgent('AEROSTRAT/5.0') },
             signal: AbortSignal.timeout(4000)
         }).then(r => r.ok ? r.json() : null).catch(() => null),
 
@@ -1127,7 +1128,7 @@ const { createTrackIngest } = require('./services/trackIngest');
 const { ingestTrackPoints } = createTrackIngest({ Route, TrackPoint, FlightSession, broadcastTrackPoint });
 
 const { createPollers } = require('./services/pollers');
-const { fetchGlobalBaseline, fetchViewportOverlay, fetchSpecialCategories, enrichAndIngest } = createPollers({
+const { fetchGlobalBaseline, enrichAndIngest } = createPollers({
     normalizeAcRecord, ingestTrackPoints, triggerBackgroundResolution,
 });
 
@@ -1158,9 +1159,12 @@ if (!BACKGROUND_JOBS_ENABLED) {
 // before: one more reversible step (10s->15s) rather than jumping straight
 // to a heavier cut with no data to justify it. Re-observe again from here.
 if (BACKGROUND_JOBS_ENABLED) {
-    setInterval(fetchGlobalBaseline,    15_000);   // adsb.lol primary (15s — see notes above), adsb.fi fallback
-    setInterval(fetchViewportOverlay,    10_000);  // viewport high-frequency overlay (re-api.adsb.lol — never seen rate-limited, left as-is)
-    setInterval(fetchSpecialCategories, 60_000);   // military + LADD (slow)
+    setInterval(fetchGlobalBaseline,    15_000);   // Taiwan + Japan via adsb.fi v3; adsb.lol capped fallback (pollers.js)
+    // [2026-10-19] Viewport overlay (airplanes.live point → adsb.fi v3) and
+    // special categories (airplanes.live mil/ladd) are no longer scheduled:
+    // airplanes.live has no free API (permanent 403), and the regional
+    // baseline already polls adsb.fi for the whole coverage area — a second
+    // adsb.fi poller would break its 1 req/s limit.
 }
 
 // [v7.0] Session timeout reaper — in-memory cleanup every 5 minutes.
@@ -1226,9 +1230,8 @@ if (BACKGROUND_JOBS_ENABLED) {
 }
 
 if (BACKGROUND_JOBS_ENABLED) {
-    // [v11.0] Immediate first-run: global baseline first, then special categories 3s later
+    // [v11.0] Immediate first-run of the baseline
     fetchGlobalBaseline();
-    setTimeout(fetchSpecialCategories, 3_000);
 }
 
 // Automatic "stuck/zombie plane" diagnostic beacon (2026-09-01) — see
@@ -1835,7 +1838,7 @@ app.get('/api/photos/:icao24', async (req, res) => {
         let freshPhotos = [];
 
         // [A] Planespotters — reg 優先，有 reg 直接用；否則才試 hex
-        const psHeaders = { 'User-Agent': 'AEROSTRAT/5.0 (flight-tracking)' };
+        const psHeaders = { 'User-Agent': upstreamUserAgent('AEROSTRAT/5.0') }; // planespotters 403s without a contact URL
         if (reg && reg !== 'N/A') {
             try {
                 const regRes = await fetch(
@@ -1866,7 +1869,7 @@ app.get('/api/photos/:icao24', async (req, res) => {
             try {
                 const adRes = await fetch(
                     `https://airport-data.com/api/ac_thumb.json?r=${encodeURIComponent(reg)}&n=3`,
-                    { headers: { 'User-Agent': 'AEROSTRAT/5.0' }, signal: AbortSignal.timeout(4000) }
+                    { headers: { 'User-Agent': upstreamUserAgent('AEROSTRAT/5.0') }, signal: AbortSignal.timeout(4000) }
                 );
                 if (adRes.ok) {
                     const adData = await adRes.json();

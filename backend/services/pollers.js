@@ -25,13 +25,15 @@ const Aircraft = require('../db/aircraftStore');
 const MictronicsDb = require('../db/mictronicsDb');
 const { notifyDiscord } = require('./discordNotifier');
 const { createStuckGuard } = require('../utils/stuckGuard');
+const { upstreamUserAgent } = require('../utils/userAgent');
+const { QUERY_CIRCLES, QUERY_RADIUS_NM, inCoverage } = require('./coverageArea');
 
-function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackgroundResolution }) {
+function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackgroundResolution, regionRequestGapMs = 1100 }) {
 
-    // ── Tier 1: Global Baseline ────────────────────────────────────────────────
-    // Primary: adsb.lol (no quota, 15s interval — see server.js's
-    // setInterval(fetchGlobalBaseline, ...) for the current value and why)
-    // Fallback: adsb.fi snapshot (if adsb.lol fails)
+    // ── Tier 1: Regional Baseline (Taiwan + Japan) ─────────────────────────────
+    // Primary: adsb.fi v3, one query per coverage circle (15s interval — see
+    // server.js's setInterval(fetchGlobalBaseline, ...)).
+    // Fallback: adsb.lol, rate-capped to its 500/day limit.
 
     // A single failed cycle (one source hiccup) is normal and already handled by
     // the per-source circuit breakers. This tracks the harder failure: adsb.lol
@@ -71,6 +73,73 @@ function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackground
     let _recoverySuccessStreak = 0;
     const RECOVERY_CONFIRM_CYCLES = 3; // ~15s of sustained data before declaring recovered
 
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+    async function fetchAdsbFiRegion() {
+        const byIcao = new Map();
+        let okCircles = 0;
+        const t0 = performance.now();
+        for (const [i, c] of QUERY_CIRCLES.entries()) {
+            if (cbOpen('adsb.fi-v3')) { logSuppressedSource('adsb.fi-v3'); break; }
+            if (i > 0 && regionRequestGapMs > 0) await sleep(regionRequestGapMs); // adsb.fi: 1 req/s
+            try {
+                const r = await fetch(`https://opendata.adsb.fi/api/v3/lat/${c.lat}/lon/${c.lon}/dist/${QUERY_RADIUS_NM}`, {
+                    headers: { 'User-Agent': upstreamUserAgent() },
+                    signal: AbortSignal.timeout(8000),
+                });
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                const data = await r.json();
+                for (const ac of Array.isArray(data?.ac) ? data.ac : []) {
+                    if (!ac || typeof ac !== 'object') continue; // one bad record must not abort the round
+                    const p = normalizeAcRecord(ac, data.now);
+                    const key = p.icao24 || p.hex;
+                    if (key && inCoverage(p.lat, p.lng)) byIcao.set(key, p); // circles overlap — dedupe
+                }
+                okCircles++;
+            } catch (e) {
+                // Stop the round on the first failure: firing the remaining
+                // circles anyway would only add failed requests, which adsb.fi
+                // counts toward an IP restriction.
+                cbTrip('adsb.fi-v3', e.message);
+                logger.warn('SYNC', `adsb.fi-v3 ${c.name} failed: ${e.message}`);
+                break;
+            }
+        }
+        // Only a full round clears the breaker; a partial one keeps its cooldown.
+        if (okCircles === QUERY_CIRCLES.length) cbReset('adsb.fi-v3', byIcao.size, Math.round(performance.now() - t0));
+        return [...byIcao.values()];
+    }
+
+    // adsb.lol allows 500 req/day per IP. One wide query at most every 4 min
+    // (<= 360/day) leaves headroom for server.js's trace/static proxies.
+    const ADSB_LOL_MIN_INTERVAL_MS = 4 * 60_000;
+    let _lastAdsbLolAt = 0;
+    async function fetchAdsbLolFallback() {
+        if (cbOpen('adsb.lol')) { logSuppressedSource('adsb.lol'); return []; }
+        if (Date.now() - _lastAdsbLolAt < ADSB_LOL_MIN_INTERVAL_MS) return [];
+        _lastAdsbLolAt = Date.now();
+        const t0 = performance.now();
+        try {
+            // 1000 NM around (34N, 132E) reaches both Kinmen and eastern Hokkaido.
+            const r = await fetch('https://api.adsb.lol/v2/lat/34/lon/132/dist/1000', {
+                headers: { 'User-Agent': upstreamUserAgent() },
+                signal: AbortSignal.timeout(14000),
+            });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const data = await r.json();
+            const states = (Array.isArray(data?.ac) ? data.ac : [])
+                .filter(p => p && typeof p === 'object')
+                .map(p => normalizeAcRecord(p, data.now))
+                .filter(p => inCoverage(p.lat, p.lng));
+            cbReset('adsb.lol', states.length, Math.round(performance.now() - t0));
+            return states;
+        } catch (e) {
+            cbTrip('adsb.lol', e.message);
+            logger.warn('SYNC', `adsb.lol failed: ${e.message}`);
+            return [];
+        }
+    }
+
     const _baselineGuard = createStuckGuard('fetchGlobalBaseline', notifyDiscord);
     async function fetchGlobalBaseline() {
         if (_baselineGuard.shouldSkip()) return;
@@ -78,96 +147,20 @@ function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackground
         const t0 = performance.now();
 
         try {
-            // [2026-09-29] adsb.fi-snap used to fire in parallel every single
-            // cycle as a "hot standby", even though its data was thrown away
-            // on the (overwhelming majority of) cycles where adsb.lol
-            // succeeded — ~5,760 calls/day to a free community API for a
-            // fallback that's almost never actually used. adsb.fi's own
-            // policy counts 403/429 responses toward its abuse threshold, so
-            // hitting it every 15s while blocked also kept re-arming its own
-            // restriction (see circuitBreaker.js's FAILURE_TIERS comment —
-            // this is the same "we kept refreshing our own block" pattern
-            // that caused the 2.9-day outage there). Now sequential and
-            // on-demand: adsb.fi is only called at all when adsb.lol's own
-            // request for this cycle actually failed. Costs a few hundred ms
-            // of extra latency on a genuine adsb.lol failure; adsb.lol has
-            // otherwise been reliable, so that's the right trade.
-            let lolR;
-            try {
-                lolR = cbOpen('adsb.lol')
-                    ? { status: 'rejected', reason: new Error('CB open') }
-                    : { status: 'fulfilled', value: await fetch('https://api.adsb.lol/v2/lat/0/lon/0/dist/99999', {
-                          headers: { 'User-Agent': 'AEROSTRAT/12.0' },
-                          // [2026-09-30] Was 8s. This one signal covers the whole
-                          // ~5MB global download, not just time-to-first-byte. Log
-                          // data showed successful fetches taking ~1.8s off-peak but
-                          // 2.5-4.5s (p90) at UTC 13-21, with the slow tail clipped
-                          // at exactly the 8s cap: ~430 timeouts on 2026-09-29 (vs 3
-                          // on 2026-09-26), plus JSON-truncation errors from bodies
-                          // cut off mid-download. Must stay under the 15s poll
-                          // interval (GLOBAL_BASELINE_INTERVAL_SEC) so a slow fetch
-                          // finishes before the next tick.
-                          signal: AbortSignal.timeout(14000),
-                      }).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))) };
-            } catch (e) {
-                lolR = { status: 'rejected', reason: e };
+            // [2026-10-19] Regional, not global. adsb.lol's public API allows
+            // 500 requests/day per IP (x-ratelimit-limit: 500;w=86400); the old
+            // 15s whole-world poll made ~5,760/day and sat in 429 most of the
+            // day. adsb.fi's public v3 endpoint allows 1 req/s with no daily cap,
+            // so it is now primary: one 250 NM query per coverage circle (see
+            // coverageArea.js). adsb.fi's /v2/snapshot is feeder-only (always
+            // 403, and 403s count toward an IP restriction) and is no longer
+            // called. adsb.lol is a rate-capped fallback only.
+            let states = await fetchAdsbFiRegion();
+            let source = states.length > 0 ? 'adsb.fi-v3' : '';
+            if (states.length === 0) {
+                states = await fetchAdsbLolFallback();
+                if (states.length > 0) source = 'adsb.lol';
             }
-
-            let lolStates = [];
-            let fiStates  = [];
-
-            if (lolR.status === 'fulfilled') {
-                lolStates = (lolR.value.ac || []).map(p => normalizeAcRecord(p, lolR.value.now))
-                    .filter(p => typeof p.lat === 'number' && typeof p.lng === 'number');
-                cbReset('adsb.lol', lolStates.length, Math.round(performance.now() - t0));
-            } else {
-                const msg = lolR.reason?.message || '';
-                if (msg === 'CB open') logSuppressedSource('adsb.lol');
-                else {
-                    // Trip on ANY failure, not just explicit 429/403 — a network-level
-                    // timeout ("fetch failed" / "operation was aborted") never carries
-                    // an HTTP status, so it fell through a status-only check entirely
-                    // and the 5s poll kept hammering a host that wasn't responding at
-                    // all. cbTrip classifies the reason itself now (circuitBreaker.js)
-                    // so a plain timeout only costs a short, quickly-escalating
-                    // cooldown while a confirmed 403/429 gets the longer one it
-                    // actually warrants.
-                    cbTrip('adsb.lol', msg);
-                    logger.warn('SYNC', `adsb.lol failed: ${msg}`);
-                }
-            }
-
-            // Only reached for the minority of cycles where adsb.lol didn't
-            // already produce usable states — see comment above.
-            if (lolStates.length === 0) {
-                let fiR;
-                try {
-                    fiR = cbOpen('adsb.fi-snap')
-                        ? { status: 'rejected', reason: new Error('CB open') }
-                        : { status: 'fulfilled', value: await fetch('https://opendata.adsb.fi/api/v2/snapshot', {
-                              headers: { 'User-Agent': 'AEROSTRAT/12.0' },
-                              signal: AbortSignal.timeout(10000),
-                          }).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))) };
-                } catch (e) {
-                    fiR = { status: 'rejected', reason: e };
-                }
-
-                if (fiR.status === 'fulfilled') {
-                    fiStates = (fiR.value.ac || []).map(p => normalizeAcRecord(p, fiR.value.now))
-                        .filter(p => typeof p.lat === 'number' && typeof p.lng === 'number');
-                    cbReset('adsb.fi-snap', fiStates.length, Math.round(performance.now() - t0));
-                } else {
-                    const msg = fiR.reason?.message || '';
-                    if (msg === 'CB open') logSuppressedSource('adsb.fi-snap');
-                    else {
-                        cbTrip('adsb.fi-snap', msg);
-                        logger.warn('SYNC', `adsb.fi-snap failed: ${msg}`);
-                    }
-                }
-            }
-
-            const states = lolStates.length > 0 ? lolStates : fiStates;
-            const source = lolStates.length > 0 ? 'adsb.lol' : (fiStates.length > 0 ? 'adsb.fi-snap' : '');
 
             if (states.length === 0) {
                 logger.warn('SYNC', 'Global baseline: all sources failed — using stale cache');
@@ -181,11 +174,11 @@ function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackground
                         _lastTotalOutageAlertAt = now;
                         _outageAlertActive = true;
                         const outageSec = _consecutiveTotalOutageCycles * GLOBAL_BASELINE_INTERVAL_SEC;
-                        logger.error('ALERT', `Global baseline dark for ${outageSec}s+ — adsb.lol AND adsb.fi-snap both failed this cycle. Map is serving stale data.`);
+                        logger.error('ALERT', `Global baseline dark for ${outageSec}s+ — adsb.fi-v3 AND adsb.lol both failed this cycle. Map is serving stale data.`);
                         notifyDiscord({
                             icon: 'outageDown', color: 'orange',
                             title: 'AEROSTRAT 資料來源全滅',
-                            description: `adsb.lol、adsb.fi-snap 兩個來源同一輪都失敗，已持續 **${outageSec} 秒**以上，地圖目前在用舊快取撐著（stale）。\n（每 5 分鐘最多重複提醒一次，直到恢復為止）`,
+                            description: `adsb.fi-v3、adsb.lol 兩個來源同一輪都失敗，已持續 **${outageSec} 秒**以上，地圖目前在用舊快取撐著（stale）。\n（每 5 分鐘最多重複提醒一次，直到恢復為止）`,
                         }, 'DISCORD_OUTAGE_WEBHOOK_URL');
                     }
                 }
@@ -216,7 +209,7 @@ function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackground
 
             mergeStates(states, 'upsert');
             pruneAndBroadcast();
-            logger.info('SYNC', `✅ Global baseline: ${states.length} planes | source: ${source} | ${Math.round(performance.now()-t0)}ms`);
+            logger.info('SYNC', `✅ Regional baseline: ${states.length} planes | source: ${source} | ${Math.round(performance.now()-t0)}ms`);
 
             await enrichAndIngest();
 

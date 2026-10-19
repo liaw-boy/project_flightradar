@@ -2,7 +2,7 @@
 /**
  * Unit test for the total-outage alert in services/pollers.js
  * fetchGlobalBaseline — escalates to an ERROR-level log only after
- * adsb.lol + adsb.fi-snap have BOTH failed for several consecutive
+ * adsb.fi-v3 + the adsb.lol fallback have BOTH failed for several consecutive
  * cycles (not on a single transient miss), and is throttled so a
  * sustained outage doesn't spam the log every 5s.
  *
@@ -42,6 +42,7 @@ describe('fetchGlobalBaseline total-outage alert', () => {
             normalizeAcRecord: p => p,
             ingestTrackPoints: jest.fn().mockResolvedValue(undefined),
             triggerBackgroundResolution: () => {},
+            regionRequestGapMs: 0,
         });
     }
 
@@ -78,31 +79,50 @@ describe('fetchGlobalBaseline total-outage alert', () => {
     });
 
     test('outage counter resets once a source recovers — no alert on the next isolated blip', async () => {
-        // Cycle 1: both adsb.lol and adsb.fi-snap fetch calls reject, tripping
-        // both circuit breakers (short "transient" cooldown). Cycle 2: both
-        // breakers are still open, so fetchGlobalBaseline never calls
-        // global.fetch at all that cycle (suppressed at the cbOpen check).
-        // Before cycle 3, adsb.lol's breaker is reset directly (simulating its
-        // cooldown having elapsed) so its single fetch call actually happens
-        // and is mocked to succeed — a "recovery". adsb.fi-snap's breaker is
-        // still open on cycles 3-4, so only adsb.lol's calls reach the mock.
-        global.fetch = jest.fn()
-            .mockRejectedValueOnce(new Error('fetch failed'))   // cycle 1: adsb.lol
-            .mockRejectedValueOnce(new Error('fetch failed'))   // cycle 1: adsb.fi-snap
-            .mockResolvedValueOnce({                            // cycle 3: adsb.lol recovers
-                ok: true,
-                json: async () => ({ ac: [{ hex: 'abc123', lat: 25, lng: 121, seen_pos: 0 }], now: Date.now() }),
-            })
-            .mockRejectedValueOnce(new Error('fetch failed'));  // cycle 4: adsb.lol fails again
+        // Cycle 1: adsb.fi-v3 (first circle) and the adsb.lol fallback both
+        // reject, tripping both breakers. Cycle 2: both breakers are open, so
+        // nothing is fetched. adsb.fi-v3's breaker is then reset (simulating its
+        // cooldown elapsing) and cycle 3 succeeds for every circle. Cycle 4:
+        // adsb.fi-v3 fails again; adsb.lol is still inside its 4-min spacing,
+        // so this is outage cycle 1 again, not the 4th consecutive one.
+        let mode = 'fail';
+        global.fetch = jest.fn(async (url) => {
+            if (mode === 'fail' || !String(url).includes('adsb.fi')) throw new Error('fetch failed');
+            return { ok: true, json: async () => ({ ac: [{ icao24: 'abc123', lat: 25, lng: 121 }], now: Date.now() }) };
+        });
         const { fetchGlobalBaseline } = makePollers();
 
         await fetchGlobalBaseline(); // outage cycle 1
-        await fetchGlobalBaseline(); // outage cycle 2 — both breakers still open, no new fetch attempts
-        cbReset('adsb.lol', 0, 0);   // simulate adsb.lol's cooldown having elapsed naturally
-        await fetchGlobalBaseline(); // recovers — adsb.lol succeeds, counter resets
-        await fetchGlobalBaseline(); // adsb.lol fails again — outage cycle 1, not 4th consecutive
+        await fetchGlobalBaseline(); // outage cycle 2 — breakers open, no new fetch attempts
+        cbReset('adsb.fi-v3', 0, 0); // simulate adsb.fi-v3's cooldown having elapsed naturally
+        mode = 'ok';
+        await fetchGlobalBaseline(); // recovers — counter resets
+        cbReset('adsb.fi-v3', 0, 0);
+        mode = 'fail';
+        await fetchGlobalBaseline(); // fails again — outage cycle 1, not 4th consecutive
 
         const alerts = errorSpy.mock.calls.filter(c => c[0] === 'ALERT');
         expect(alerts).toHaveLength(0);
+    });
+
+    test('regional baseline keeps only in-coverage planes and dedupes overlapping circles', async () => {
+        const { masterStateMap } = require('../state/appState');
+        masterStateMap.clear();
+        global.fetch = jest.fn(async (url) => {
+            if (!String(url).includes('adsb.fi')) throw new Error('unexpected upstream');
+            return { ok: true, json: async () => ({ now: Date.now(), ac: [
+                { icao24: 'aaa001', lat: 25.08, lng: 121.23 },  // over Taiwan
+                { icao24: 'aaa002', lat: 35.55, lng: 139.78 },  // over Tokyo
+                { icao24: 'bbb001', lat: 37.46, lng: 126.44 },  // over Seoul — out
+                { icao24: 'bbb002', lat: 31.14, lng: 121.80 },  // over Shanghai — out
+            ] }) };
+        });
+        const { fetchGlobalBaseline } = makePollers();
+        await fetchGlobalBaseline();
+
+        const adsbFiCalls = global.fetch.mock.calls.filter(c => String(c[0]).includes('adsb.fi'));
+        expect(adsbFiCalls).toHaveLength(6); // one per coverage circle
+        expect(global.fetch.mock.calls.some(c => String(c[0]).includes('snapshot'))).toBe(false);
+        expect([...masterStateMap.keys()].sort()).toEqual(['aaa001', 'aaa002']);
     });
 });
