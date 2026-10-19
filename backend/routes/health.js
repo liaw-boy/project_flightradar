@@ -61,6 +61,9 @@ function registerHealthRoutes(app, deps) {
         let   anyStale = false;
 
         for (const [job, threshold] of Object.entries(DATA_FRESHNESS_THRESHOLDS)) {
+            // [2026-10-19] TDX schedules come via fids-board; while it is paused the
+            // job never runs, so it must not light the frontend's DATA STALE badge.
+            if (job === 'tdx' && process.env.FIDS_BOARD_ENABLED !== '1') continue;
             const entry   = all[job] || {};
             const lastOk  = entry.lastSuccess ? new Date(entry.lastSuccess).getTime() : null;
             const ageMs   = lastOk ? now - lastOk : null;

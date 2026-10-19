@@ -1529,6 +1529,7 @@ const LOCAL_ROUTES_FILE = path.join(__dirname, 'data', 'local_routes.json');
 const SCHEDULES_STATIC_FILE   = path.join(__dirname, 'data', 'schedules_static.json');
 const GLOBAL_AIRPORTS_FILE    = path.join(__dirname, 'data', 'processed', 'airports_global.json');
 const GLOBAL_AIRLINES_FILE    = path.join(__dirname, 'data', 'processed', 'airlines.json');
+const AIRLINE_OVERRIDES_FILE  = path.join(__dirname, 'data', 'airline_overrides.json');
 const OPENFLIGHTS_GLOBAL_FILE = path.join(__dirname, 'data', 'processed', 'schedules_global.json');
 const OPENFLIGHTS_PREFIX_FILE = path.join(__dirname, 'data', 'processed', 'airline_prefixes.json');
 const OPENAP_PERF_FILE        = path.join(__dirname, 'data', 'openap', 'aircraft_perf.json');
@@ -1551,6 +1552,23 @@ function loadGlobalData() {
         if (fs.existsSync(GLOBAL_AIRLINES_FILE)) {
             globalAirlinesDB = JSON.parse(fs.readFileSync(GLOBAL_AIRLINES_FILE, 'utf8'));
             console.log(`✈️ [GLOBAL] Loaded ${Object.keys(globalAirlinesDB).length} airline aliases.`);
+        }
+        // [2026-10-19] The generated table is stale for this region (TGW → "Tigerair
+        // Australia", no Jetstar Japan/Starlux/...); apply the tracked corrections.
+        if (fs.existsSync(AIRLINE_OVERRIDES_FILE)) {
+            // Own try/catch: a malformed overrides file must not stop the data loads below.
+            try {
+                const overrides = JSON.parse(fs.readFileSync(AIRLINE_OVERRIDES_FILE, 'utf8'));
+                let applied = 0;
+                for (const [icao, v] of Object.entries(overrides)) {
+                    if (!/^[A-Z]{3}$/.test(icao) || !v || typeof v.name !== 'string') continue;
+                    globalAirlinesDB[icao] = { iata: typeof v.iata === 'string' ? v.iata : null, name: v.name };
+                    applied++;
+                }
+                console.log(`✈️ [GLOBAL] Applied ${applied} airline overrides.`);
+            } catch (e) {
+                console.error(`⚠️ [GLOBAL] Ignoring unreadable airline overrides: ${e.message}`);
+            }
         }
         if (fs.existsSync(OPENFLIGHTS_GLOBAL_FILE)) {
             openflightsGlobalDB = JSON.parse(fs.readFileSync(OPENFLIGHTS_GLOBAL_FILE, 'utf8'));
@@ -2844,7 +2862,8 @@ async function syncSchedulesDatabase() {
 
 // TDX 進出港資料：每日凌晨 4 點同步一次（10 機場 × 2 endpoint = 20 req/次，每月 620 req ≈ 0.02 點）
 // 主要路由來源已改為 adsbdb.com（免費無限額），TDX 僅作台灣本地班次補充
-if (BACKGROUND_JOBS_ENABLED) cron.schedule('0 4 * * *', () => {
+// [2026-10-19] The crawl reads from the fids-board service — skip it while that is paused.
+if (BACKGROUND_JOBS_ENABLED && process.env.FIDS_BOARD_ENABLED === '1') cron.schedule('0 4 * * *', () => {
     crawlFlightSchedules();
 }, {
     timezone: "Asia/Taipei"
@@ -3090,6 +3109,7 @@ if (BACKGROUND_JOBS_ENABLED && process.env.TRAJECTORY_PREDICTOR_ENABLED === '1')
 // the 04:00 Asia/Taipei cron — so a process that's down at 4am misses a
 // whole day with no catch-up until the next scheduled window.
 (function checkTdxOnStartup() {
+    if (process.env.FIDS_BOARD_ENABLED !== '1') return; // fids-board paused — nothing to crawl from
     const lastEntry = syncLog.get('tdx');
     const ageMs = lastEntry?.lastSuccess ? Date.now() - new Date(lastEntry.lastSuccess).getTime() : Infinity;
     if (ageMs <= DATA_FRESHNESS_THRESHOLDS.tdx) {

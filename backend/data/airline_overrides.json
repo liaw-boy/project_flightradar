@@ -1,0 +1,16 @@
+{
+  "_comment": "Corrections and additions applied on top of data/processed/airlines.json (generated, gitignored). Keyed by ICAO code; iata may be null.",
+  "TGW": { "iata": "TR", "name": "Scoot" },
+  "JJP": { "iata": "GK", "name": "Jetstar Japan" },
+  "SJX": { "iata": "JX", "name": "Starlux Airlines" },
+  "SJO": { "iata": "IJ", "name": "Spring Japan" },
+  "HGB": { "iata": "HB", "name": "Greater Bay Airlines" },
+  "SNJ": { "iata": "6J", "name": "Solaseed Air" },
+  "APZ": { "iata": "YP", "name": "Air Premia" },
+  "CKK": { "iata": "CK", "name": "China Cargo Airlines" },
+  "CKS": { "iata": "K4", "name": "Kalitta Air" },
+  "CSS": { "iata": "O3", "name": "SF Airlines" },
+  "CJT": { "iata": "W8", "name": "Cargojet" },
+  "VJT": { "iata": null, "name": "VistaJet" },
+  "LXJ": { "iata": null, "name": "Flexjet" }
+}
