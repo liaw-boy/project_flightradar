@@ -43,8 +43,18 @@
 }
 
 /* Leaflet overrides */
+/* [2026-10-19] Was display:none — adsb.fi's terms require citing them with a
+   link, and the basemap needs its credit too. Kept small and unobtrusive. */
 .leaflet-control-attribution {
-    display: none !important;
+    font-size: 10px;
+    background: var(--surface) !important;
+    color: var(--text-3) !important;
+    backdrop-filter: var(--blur);
+    border-radius: 6px 0 0 0;
+}
+
+.leaflet-control-attribution a {
+    color: var(--text-2) !important;
 }
 
 .leaflet-control-zoom a {

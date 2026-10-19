@@ -4,7 +4,7 @@
     left: var(--panel-gap);
     width: var(--sidebar-w);
     height: calc(100dvh - var(--topbar-h) - var(--panel-gap) * 2);
-    z-index: 2000;
+    z-index: 1990; /* above .msheet (1950), below .top-bar (2000) */
     /* Semi-transparent frosted glass base */
     background: var(--surface);
     backdrop-filter: var(--blur);
@@ -40,7 +40,7 @@
 
 .sb-header-watermark {
     position: absolute;
-    right: 15px;
+    right: 120px; /* left of .sb-header-actions — under the icons it hurt their legibility */
     top: 56%;
     transform: translateY(-50%);
     height: 75%;
@@ -383,8 +383,8 @@
     position: absolute;
     bottom: 8px;
     left: 8px;
-    background: var(--surface-hover);
-    color: var(--text-2);
+    background: rgba(0, 0, 0, 0.6); /* sits on a photo — keep it readable in both themes */
+    color: rgba(255, 255, 255, 0.92);
     font-size: 12px;
     padding: 4px 8px;
     border-radius: 4px;
@@ -1294,7 +1294,7 @@
         background: rgba(0, 0, 0, 0.4);
         backdrop-filter: blur(2px);
         -webkit-backdrop-filter: blur(2px);
-        z-index: 1999;
+        z-index: 1980; /* between .msheet and .sidebar */
         animation: backdropFadeIn 0.25s ease;
     }
 

@@ -100,7 +100,7 @@ export default function TopBar({
                 <div className="mobile-search-overlay">
                     <SearchBar
                         planesDict={planesDict}
-                        onSelectPlane={(p) => { onSearchSelect(p); setShowMobileSearch(false); }}
+                        onSelectPlane={(id, plane) => { onSearchSelect(id, plane); setShowMobileSearch(false); }}
                         compact={true}
                         autoFocus={true}
                     />

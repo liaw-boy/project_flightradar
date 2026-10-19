@@ -125,7 +125,7 @@ export default function StatsPanel({ planesDict, anomalyCount, usageStats, onClo
                         <span className="stats-label">{t('statsFastest')}</span>
                         <span className="stats-value stats-value-mono">
                             {stats.fastestCallsign
-                                ? <>{stats.fastestCallsign} <span style={{ color: 'var(--color-text-dim)' }}>{stats.maxSpeed} kts</span></>
+                                ? <>{stats.fastestCallsign} <span style={{ color: 'var(--color-text-dim)' }}>{Math.round(stats.maxSpeed * 3.6)} km/h</span></>
                                 : '—'}
                         </span>
                     </div>
@@ -197,7 +197,7 @@ export default function StatsPanel({ planesDict, anomalyCount, usageStats, onClo
                         <span className="stats-label">{t('statsFastest')}</span>
                         <span className="stats-value stats-value-mono">
                             {stats.fastestCallsign
-                                ? <>{stats.fastestCallsign} <span style={{ color: 'var(--color-text-dim)' }}>{stats.maxSpeed} kts</span></>
+                                ? <>{stats.fastestCallsign} <span style={{ color: 'var(--color-text-dim)' }}>{Math.round(stats.maxSpeed * 3.6)} km/h</span></>
                                 : '—'}
                         </span>
                     </div>

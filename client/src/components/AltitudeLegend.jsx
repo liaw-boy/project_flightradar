@@ -36,12 +36,15 @@ export default function AltitudeLegend({ colorScheme }) {
             alignItems: 'center',
             gap: '3px',
             pointerEvents: 'none',
+            background: 'rgba(10, 15, 30, 0.55)', // readable on both the dark and light basemaps
+            padding: '4px 8px 3px',
+            borderRadius: '8px',
         }}>
             <span style={{
                 fontSize: '9px',
                 fontFamily: 'JetBrains Mono, monospace',
                 fontWeight: 700,
-                color: 'rgba(255,255,255,0.55)',
+                color: 'rgba(255,255,255,0.75)',
                 letterSpacing: '1.2px',
                 textShadow: '0 1px 3px rgba(0,0,0,0.9)',
                 alignSelf: 'flex-start',
@@ -65,7 +68,9 @@ export default function AltitudeLegend({ colorScheme }) {
                         fontSize: '9px',
                         fontFamily: 'JetBrains Mono, monospace',
                         fontWeight: 700,
-                        color: `hsl(${h},${s}%,${Math.min(l + 15, 80)}%)`,
+                        // Labels whose altitude has no exact ALT_STOPS entry used to get an invalid
+                        // colour and inherit the theme text colour (near-black on the light theme).
+                        color: h != null ? `hsl(${h},${s}%,${Math.min(l + 15, 80)}%)` : 'rgba(255,255,255,0.85)',
                         textShadow: '0 1px 3px rgba(0,0,0,0.9)',
                         letterSpacing: '0.4px',
                     }}>{label}</span>

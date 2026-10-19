@@ -323,7 +323,8 @@ export default function MapView({
                 // source here — see services/pollers.js) — this is the one
                 // persistent UI element for it (the mapLayer effect below
                 // only ever swaps the tile URL, never this attribution).
-                attribution: 'Data: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a>',
+                // Every basemap option is an Esri arcgisonline layer, which needs its credit too.
+                attribution: 'Data: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> · Tiles &copy; Esri',
             }
         ).addTo(map);
 

@@ -316,7 +316,7 @@ export default function App() {
     // 選中飛機
     const handleSelectPlane = useCallback(
         async (icao24, plane) => {
-            logToServer(`Selected plane: ${plane.callsign || 'N/A'} (ICAO: ${icao24})`, 'info', { callsign: plane.callsign, icao24 });
+            logToServer(`Selected plane: ${plane?.callsign || 'N/A'} (ICAO: ${icao24})`, 'info', { callsign: plane?.callsign, icao24 });
             trailOwnerRef.current = icao24; // 標記新目標，防止舊 fetch/timer 污染
             sendWorkerMessage({ type: 'SELECT_PLANE', payload: { icao24 } });
             if (selectedIcao24 !== icao24) {

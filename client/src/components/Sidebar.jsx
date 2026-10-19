@@ -121,7 +121,7 @@ export default function Sidebar({
             // THIRD time. Guard with the abort signal so a quick reselect
             // during this background refresh doesn't clobber the new plane.
             fetch(`/api/flight/complete-details/${icao24}/${callsignParam}`, { signal: controller.signal })
-                .then(r => r.json())
+                .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); }) // keep the cached entry on errors
                 .then(data => {
                     flightDetailsCache.set(icao24, data);
                     if (!controller.signal.aborted) setFusionData(data);
@@ -131,7 +131,7 @@ export default function Sidebar({
         }
 
         fetch(`/api/flight/complete-details/${icao24}/${callsignParam}`, { signal: controller.signal })
-            .then(res => res.json())
+            .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json(); }) // never cache an error body
             .then(data => {
                 flightDetailsCache.set(icao24, data);
                 if (!controller.signal.aborted) {
@@ -183,6 +183,24 @@ export default function Sidebar({
     const operatorName = (_isKnown(aircraft.operator) && aircraft.operator) ||
                          (aircraft.airline && _isKnown(aircraft.airline) ? aircraft.airline : null) ||
                          null;
+
+    // [2026-10-19] For airline-style callsigns (ICAO prefix + digits) the airline
+    // comes from the callsign: registry "operators" are often the registered
+    // owner instead (AAL127 showed "WILMINGTON TRUST CO TRUSTEE"). getAirlineName()
+    // only knows ~30 airlines, so the backend airline table fills in the rest
+    // (e.g. TVJ → Thai Vietjet Air). The registry operator keeps its own row.
+    const lookupCallsign = (plane?.callsign || '').trim().toUpperCase();
+    const isAirlineCallsign = /^[A-Z]{3}\d/.test(lookupCallsign);
+    const [airlineLookup, setAirlineLookup] = useState(null); // { callsign, name|null }
+    useEffect(() => {
+        if (!isAirlineCallsign || getAirlineName(lookupCallsign)) return;
+        const controller = new AbortController();
+        fetch(`/api/airline/${encodeURIComponent(lookupCallsign)}`, { signal: controller.signal })
+            .then(r => (r.ok ? r.json() : null))
+            .then(d => setAirlineLookup({ callsign: lookupCallsign, name: d?.name && d.name !== 'Unknown' ? d.name : null }))
+            .catch(() => {});
+        return () => controller.abort();
+    }, [lookupCallsign, isAirlineCallsign]);
 
     // ── Image Resolution: Planespotters (multiple) ──────
     const [photos, setPhotos] = useState([]);
@@ -331,7 +349,13 @@ export default function Sidebar({
     // fallback and never checking operatorName at all, so it stayed blank
     // for every aircraft not in that 30-airline table even when the richer
     // operator data was sitting right there, already computed, unused.
-    const airlineName = operatorName || getAirlineName(plane.callsign);
+    const lookupDone = airlineLookup?.callsign === lookupCallsign;
+    const callsignAirline = isAirlineCallsign
+        ? (getAirlineName(lookupCallsign) || (lookupDone ? airlineLookup.name : null))
+        : null;
+    // While the lookup is in flight, show nothing rather than flashing the registry owner.
+    const airlineName = callsignAirline ||
+        (isAirlineCallsign && !getAirlineName(lookupCallsign) && !lookupDone ? '' : (operatorName || getAirlineName(plane.callsign) || ''));
     const nearestAirport = (typeof plane.lat === 'number' && typeof plane.lng === 'number')
         ? getNearestAirport(plane.lat, plane.lng)
         : null;

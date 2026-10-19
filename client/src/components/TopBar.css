@@ -464,3 +464,11 @@
         gap: 3px;
     }
 }
+
+/* Narrow phones: when a stale/live-lost badge is shown, drop the wordmark so the
+   right-hand buttons stay on screen (the logo icon still recenters the map). */
+@media (max-width: 420px) {
+    .top-bar-left:has(.brand-subtitle) .brand-logo h2 {
+        display: none;
+    }
+}
