@@ -1,6 +1,5 @@
 'use strict';
-// [v11.0] Three-Tier Polling Engine — Tier 1 (global baseline), Tier 2
-// (viewport overlay), Tier 3 (special categories: military/LADD), plus
+// [v11.0] Polling engine — the regional baseline (Taiwan + Japan), plus
 // enrichAndIngest (typecode/operator/model enrichment + TrackPoint write).
 //
 // ingestTrackPoints is factory-injected rather than required directly: it's
@@ -20,7 +19,7 @@ const {
     masterStateMap, aircraftMetadataIndex, ingestionStats, activeSessions,
     getGlobalPlanesCache,
 } = require('../state/appState');
-const { getActiveViewports, getClientCount } = require('../socketEngine');
+const { getClientCount } = require('../socketEngine');
 const Aircraft = require('../db/aircraftStore');
 const MictronicsDb = require('../db/mictronicsDb');
 const { notifyDiscord } = require('./discordNotifier');
@@ -221,148 +220,6 @@ function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackground
         }
     }
 
-    // ── Tier 2: Viewport Overlay ───────────────────────────────────────────────
-    const _viewportGuard = createStuckGuard('fetchViewportOverlay', notifyDiscord);
-    async function fetchViewportOverlay() {
-        if (_viewportGuard.shouldSkip()) return;
-        _viewportGuard.enter();
-        const t0 = performance.now();
-
-        try {
-            const viewports = getActiveViewports();
-            const vp = viewports.length > 0 ? viewports[0] : null;
-            if (!vp) return; // No active clients — skip viewport fetch to save bandwidth & CPU
-            const lat = ((vp.lamin + vp.lamax) / 2).toFixed(4);
-            const lon = ((vp.lomin + vp.lomax) / 2).toFixed(4);
-
-            // [2026-09-29] re-api.adsb.lol removed from this tier. Their own
-            // docs: RE-API "is only accessible from the same IP address as
-            // active adsb.lol feeders" — confirmed via direct test that this
-            // host (which doesn't run a feeder) gets a flat 403 from it,
-            // structurally, not as a temporary block. Unlike al-point/adsb.fi
-            // (fixable via an access request or already working), no retry
-            // or backoff schedule ever makes this succeed short of actually
-            // running a feeder here. Kept as a single call instead of a
-            // parallel-then-merge pair; adsb.fi-v3 below is still the real
-            // fallback for when al-point itself is unavailable.
-            let alR;
-            try {
-                alR = cbOpen('al-point')
-                    ? { status: 'rejected', reason: new Error('CB open') }
-                    : { status: 'fulfilled', value: await fetch(`https://api.airplanes.live/v2/point/${lat}/${lon}/250`, {
-                          headers: { 'User-Agent': 'AEROSTRAT/11.0' },
-                          signal: AbortSignal.timeout(8000),
-                      }).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))) };
-            } catch (e) {
-                alR = { status: 'rejected', reason: e };
-            }
-
-            let vpStates = [];
-            let vpSources = [];
-
-            if (alR.status === 'fulfilled') {
-                const states = (alR.value.ac || []).map(p => normalizeAcRecord(p, alR.value.now))
-                    .filter(p => typeof p.lat === 'number' && typeof p.lng === 'number');
-                vpStates = vpStates.concat(states);
-                vpSources.push('al-point');
-                cbReset('al-point', states.length, Math.round(performance.now() - t0));
-            } else {
-                const msg = alR.reason?.message || '';
-                if (msg !== 'CB open') cbTrip('al-point', msg);
-            }
-
-            // Fallback: adsb.fi v3 if al-point failed
-            if (vpStates.length === 0 && !cbOpen('adsb.fi-v3')) {
-                try {
-                    const r = await fetch(
-                        `https://opendata.adsb.fi/api/v3/lat/${lat}/lon/${lon}/dist/250`,
-                        { headers: { 'User-Agent': 'AEROSTRAT/11.0' }, signal: AbortSignal.timeout(8000) }
-                    );
-                    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                    const data = await r.json();
-                    vpStates = (data.ac || []).map(p => normalizeAcRecord(p, data.now))
-                        .filter(p => typeof p.lat === 'number' && typeof p.lng === 'number');
-                    vpSources.push('adsb.fi-v3');
-                    cbReset('adsb.fi-v3', vpStates.length, Math.round(performance.now() - t0));
-                } catch (e) {
-                    cbTrip('adsb.fi-v3', e.message);
-                }
-            }
-
-            if (vpStates.length > 0) {
-                mergeStates(vpStates, 'merge');  // merge: preserve existing desc/year/typecode
-                pruneAndBroadcast();
-                // Ingest the post-arbitration positions from masterStateMap, not
-                // the raw vpStates — mergeStates() may have rejected a stale or
-                // implausible position for a given aircraft this cycle, and
-                // ingesting vpStates directly bypassed that check entirely,
-                // writing the same backend-vs-backend position conflicts that
-                // caused live-map jitter straight into permanent track history.
-                const arbitratedVpStates = vpStates
-                    .map(p => masterStateMap.get(p.icao24))
-                    .filter(Boolean);
-                ingestTrackPoints(arbitratedVpStates, Math.floor(Date.now() / 1000)).catch(() => {});
-                logger.debug('SYNC', `Viewport overlay: ${vpStates.length} planes | sources: ${vpSources.join('+')} | ${Math.round(performance.now()-t0)}ms`);
-            }
-        } catch (e) {
-            logger.error('SYNC', `Viewport overlay error: ${e.message}`);
-        } finally {
-            _viewportGuard.exit();
-        }
-    }
-
-    // ── Tier 3: Special Categories ─────────────────────────────────────────────
-    const _specialGuard = createStuckGuard('fetchSpecialCategories', notifyDiscord);
-    async function fetchSpecialCategories() {
-        if (_specialGuard.shouldSkip()) return;
-        _specialGuard.enter();
-        const t0 = performance.now();
-
-        try {
-            const [milR, laddR] = await Promise.allSettled([
-                cbOpen('al-mil')
-                    ? Promise.reject(new Error('CB open'))
-                    : fetch('https://api.airplanes.live/v2/mil', {
-                          headers: { 'User-Agent': 'AEROSTRAT/11.0' },
-                          signal: AbortSignal.timeout(10000),
-                      }).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))),
-
-                cbOpen('al-ladd')
-                    ? Promise.reject(new Error('CB open'))
-                    : fetch('https://api.airplanes.live/v2/ladd', {
-                          headers: { 'User-Agent': 'AEROSTRAT/11.0' },
-                          signal: AbortSignal.timeout(10000),
-                      }).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))),
-            ]);
-
-            let addedCount = 0;
-            const labels = [];
-
-            for (const [result, key, label] of [[milR, 'al-mil', 'mil'], [laddR, 'al-ladd', 'ladd']]) {
-                if (result.status === 'fulfilled') {
-                    const states = (result.value.ac || []).map(p => normalizeAcRecord(p))
-                        .filter(p => typeof p.lat === 'number' && typeof p.lng === 'number');
-                    mergeStates(states, 'merge');
-                    addedCount += states.length;
-                    labels.push(`${label}:${states.length}`);
-                    cbReset(key, states.length, Math.round(performance.now() - t0));
-                } else {
-                    const msg = result.reason?.message || '';
-                    if (msg !== 'CB open') cbTrip(key, msg);
-                }
-            }
-
-            if (addedCount > 0) {
-                pruneAndBroadcast();
-                logger.info('SYNC', `Special categories: ${addedCount} planes | ${labels.join(', ')} | ${Math.round(performance.now()-t0)}ms`);
-            }
-        } catch (e) {
-            logger.error('SYNC', `Special categories error: ${e.message}`);
-        } finally {
-            _specialGuard.exit();
-        }
-    }
-
     // ── Enrichment + TrackPoint ingestion (called after global baseline) ───────
     // [perf] Per-icao24 cooldown: skip Aircraft upsert if written < 5 min ago and no clients
     const _aircraftWriteCooldown = new Map(); // icao24 → last write timestamp (ms)
@@ -496,7 +353,7 @@ function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackground
         }
     }
 
-    return { fetchGlobalBaseline, fetchViewportOverlay, fetchSpecialCategories, enrichAndIngest };
+    return { fetchGlobalBaseline, enrichAndIngest };
 }
 
 module.exports = { createPollers };

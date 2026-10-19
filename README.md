@@ -75,7 +75,6 @@ AEROSTRAT 是一款專為航空愛好者設計的全球實時監控平台。系�
 ### 飛行異常偵測
 - **即時告警引擎** — 後端持續分析全球飛機狀態，偵測低速失速、急速下墜、超低空巡航等危險模式
 - **SSE 廣播** — 異常事件透過 `/api/events` Server-Sent Events 推播至所有前端
-- **通知容器** — `NotificationContainer` 以 toast 形式顯示，含機型、呼號、異常類型
 
 ### 過濾與搜尋
 - **多維度篩選** — 高度、地速、機型代碼、軍事/商業分類
@@ -87,12 +86,10 @@ AEROSTRAT 是一款專為航空愛好者設計的全球實時監控平台。系�
 
 ### 行動裝置支援
 - **MobileSheet** — 底部滑出式面板，顯示飛機詳情與互動操作
-- **MobilePlaneCard** — 針對小螢幕最佳化的飛機資訊卡片
 - **響應式佈局** — 桌面側邊欄 / 手機底部 sheet 自動切換
 
 ### 系統監控
 - **監控頁面** — 即時顯示 DB 列數、記憶體用量、API quota、各資料來源健康狀態（`/monitor`，密碼保護，見 [docs/deploy.md](docs/deploy.md)）
-- **效能監控** — `PerformanceMonitor` 元件顯示即時 FPS 與 JS heap 使用量
 
 ### 多國語言
 - **中英雙語** — 所有 UI 文字支援繁體中文 / English 即時切換（含統計標籤、搜尋提示）
@@ -167,7 +164,6 @@ project_aerostrat/
 │   └── tests/e2e/           # Playwright 測試
 ├── public-react/            # Build 輸出（由 backend 靜態服務）
 ├── docs/images/             # README 截圖
-├── docker-compose.yml
 └── deploy.sh                # 快速部署腳本
 ```
 
@@ -224,27 +220,6 @@ systemctl --user restart aerostrat.service
 
 ---
 
-## macOS 桌面版
-
-不想架伺服器、不想碰終端機？到 [Releases](../../releases) 頁面下載 `.dmg` 就能用，前端、後端、SQLite 全部打包在一個 App 裡，開起來直接可以用,不需要另外裝 Node.js。
-
-- **Apple Silicon(M1/M2/M3/M4)** → 下載 `AeroStrat-<version>-arm64.dmg`
-- **Intel Mac** → 下載 `AeroStrat-<version>-x64.dmg`
-
-第一次開啟時,因為這是 unsigned build(沒有付費 Apple 開發者憑證做簽章/公證),macOS Gatekeeper 會擋下並顯示「AeroStrat 已損毀,無法打開」或類似訊息。這不是真的損毀,擇一操作即可:
-
-1. **右鍵(或按住 Control 點擊)App → 打開**,在跳出的對話框裡再按一次「打開」(僅第一次需要)。
-2. 或在終端機執行:
-   ```bash
-   xattr -cr /Applications/AeroStrat.app
-   ```
-
-App 資料(SQLite 資料庫、快取)會存放在 `~/Library/Application Support/AeroStrat/`,跟系統上其他 App 一樣,解除安裝時可以一併清掉。第一次啟動會花幾秒鐘準備本機資料,屬正常現象。
-
-想自己從原始碼打包,參考根目錄的 `electron/`、`electron-builder.yml`、`.github/workflows/release-macos.yml`;本機開發模式(帶 HMR)用 `npm run dev:electron`。
-
----
-
 ## 環境變數
 
 `backend/.env` 設定：
@@ -289,12 +264,6 @@ NODE_ENV=production
 ```bash
 # 自動：git pull → npm build → systemctl --user restart aerostrat.service
 ./deploy.sh
-```
-
-### 使用 Docker Compose
-
-```bash
-docker-compose up -d
 ```
 
 ### 手動部署流程

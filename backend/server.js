@@ -1160,11 +1160,9 @@ if (!BACKGROUND_JOBS_ENABLED) {
 // to a heavier cut with no data to justify it. Re-observe again from here.
 if (BACKGROUND_JOBS_ENABLED) {
     setInterval(fetchGlobalBaseline,    15_000);   // Taiwan + Japan via adsb.fi v3; adsb.lol capped fallback (pollers.js)
-    // [2026-10-19] Viewport overlay (airplanes.live point → adsb.fi v3) and
-    // special categories (airplanes.live mil/ladd) are no longer scheduled:
-    // airplanes.live has no free API (permanent 403), and the regional
-    // baseline already polls adsb.fi for the whole coverage area — a second
-    // adsb.fi poller would break its 1 req/s limit.
+    // [2026-10-19] The viewport-overlay and military/LADD tiers were removed:
+    // airplanes.live has no free API, and a second adsb.fi poller would break
+    // its 1 req/s limit (the regional baseline already covers the area).
 }
 
 // [v7.0] Session timeout reaper — in-memory cleanup every 5 minutes.
@@ -3092,12 +3090,6 @@ async function startServer() {
     initWebSocketServer(server);
 
     server.listen(PORT, () => {
-        // Signals the Electron main process (which forks this file as a plain
-        // Node child via ELECTRON_RUN_AS_NODE) that the HTTP server is ready
-        // to accept requests. process.send is undefined under systemd/plain
-        // `node server.js`, so this is a no-op there.
-        if (process.send) process.send({ type: 'ready', port: PORT });
-
         const readyTime = new Date().toLocaleTimeString();
         const memMB = Math.round(process.memoryUsage().heapUsed / 1024 / 1024);
         console.log('');
