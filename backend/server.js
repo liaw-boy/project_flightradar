@@ -2942,7 +2942,8 @@ function runNightlyRetrain(attempt) {
     });
 }
 
-if (BACKGROUND_JOBS_ENABLED) cron.schedule('30 4 * * *', () => runNightlyRetrain(1), { timezone: 'Asia/Taipei' });
+// [2026-10-19] Retrain only makes sense while the predictor runs (see broadcastEngine.js).
+if (BACKGROUND_JOBS_ENABLED && process.env.TRAJECTORY_PREDICTOR_ENABLED === '1') cron.schedule('30 4 * * *', () => runNightlyRetrain(1), { timezone: 'Asia/Taipei' });
 
 // On startup: mark schedules_static as always ok (static file, loaded at boot)
 (function markSchedulesOk() {
