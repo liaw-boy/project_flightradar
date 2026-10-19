@@ -1,15 +1,15 @@
 # AEROSTRAT
 
-> **高效能全球航空監控與實時雷達系統**
+> **台灣與日本空域的即時航空雷達系統**
 
 [![React](https://img.shields.io/badge/Frontend-React%2019-61DAFB?style=flat-square&logo=react)](https://reactjs.org/)
-[![Node.js](https://img.shields.io/badge/Backend-Node.js%2024-339933?style=flat-square&logo=nodedotjs)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Backend-Node.js%2020-339933?style=flat-square&logo=nodedotjs)](https://nodejs.org/)
 [![SQLite](https://img.shields.io/badge/Database-SQLite%203-003B57?style=flat-square&logo=sqlite)](https://www.sqlite.org/)
 [![Leaflet](https://img.shields.io/badge/Map-Leaflet%201.9-199900?style=flat-square&logo=leaflet)](https://leafletjs.com/)
 [![Playwright](https://img.shields.io/badge/Tests-Playwright-45ba4b?style=flat-square&logo=playwright)](https://playwright.dev/)
 [![Version](https://img.shields.io/badge/version-4.3.0-blue?style=flat-square)](https://github.com/liaw-boy/project_flightradar)
 
-AEROSTRAT 是一款專為航空愛好者設計的全球實時監控平台。系統整合 OpenSky、ADSB-Fi 等多源資料，透過二進制 WebSocket 協議與 60fps Canvas 渲染技術，提供流暢專業的雷達體驗。
+AEROSTRAT 是一款專為航空愛好者設計的即時雷達，涵蓋台灣（含金門、馬祖）、琉球與日本空域。系統以 adsb.fi 為主要資料源、adsb.lol 為備援，透過二進制 WebSocket 協議與 60fps Canvas 渲染技術，提供流暢專業的雷達體驗。
 
 **線上展示 →** https://flyradar.spkuan.cc
 
@@ -30,11 +30,11 @@ AEROSTRAT 是一款專為航空愛好者設計的全球實時監控平台。系�
 
 ## 介面預覽
 
-### 主畫面 — 全球雷達地圖
+### 主畫面 — 雷達地圖
 
 ![主畫面](docs/images/01-homepage.png)
 
-*全球 ADS-B 即時飛機分佈，金色點陣為各架飛機，點擊後顯示側邊欄詳情*
+*ADS-B 即時飛機分佈，金色點陣為各架飛機，點擊後顯示側邊欄詳情*
 
 ### 即時飛機顯示
 
@@ -66,14 +66,14 @@ AEROSTRAT 是一款專為航空愛好者設計的全球實時監控平台。系�
 - **高度色彩圖例** — ALTITUDE / TACTICAL / MONO 三種配色方案，底部顯示 ALT 色帶標籤
 
 ### 資料融合
-- **多源整合** — airplanes.live、ADSB-Fi、OpenSky 三重冗餘，自適應切換（Adaptive Primary Telemetry Resolver）
+- **區域輪詢** — 每 15 秒以 adsb.fi 六個 250 NM 範圍查詢台灣與日本空域，再用空域多邊形過濾；adsb.fi 失敗時退回 adsb.lol（受其每日 500 次限制，最多每 4 分鐘一次）
 - **機型資料庫** — Mictronics 全球 21 萬架航機資料，本地離線查詢
 - **航線解析** — VRS 靜態路線庫 + ADSB.fi 即時路線 + AeroDataBox 時刻表
 - **機場資料庫** — 全球機場 ICAO/IATA 代碼 + 座標快查（空間格狀索引，O(k)查詢）
 - **METAR 天氣** — 自動從 NOAA 抓取目的地機場即時氣象（風向、風速、溫度、原始 METAR 電文）
 
 ### 飛行異常偵測
-- **即時告警引擎** — 後端持續分析全球飛機狀態，偵測低速失速、急速下墜、超低空巡航等危險模式
+- **即時告警引擎** — 後端持續分析涵蓋範圍內的飛機狀態，偵測低速失速、急速下墜、超低空巡航等危險模式
 - **SSE 廣播** — 異常事件透過 `/api/events` Server-Sent Events 推播至所有前端
 
 ### 過濾與搜尋
@@ -142,16 +142,14 @@ project_aerostrat/
 │   ├── server.js            # 主伺服器入口（app 初始化 + route 掛載）
 │   ├── middleware/          # CORS/helmet/rate-limit、monitor session 驗證
 │   ├── routes/              # 靜態資源、health/stats 路由
-│   ├── services/            # 三層輪詢引擎、circuit breaker、狀態合併、METAR 同步等
+│   ├── services/            # 區域輪詢（pollers/coverageArea）、circuit breaker、狀態合併、METAR 同步等
 │   ├── state/                # 融合引擎共用狀態（appState.js）
 │   ├── views/                # /monitor 儀表板 HTML
 │   ├── utils/                # ICAO24/typecode/geo 等純函式
 │   ├── socketEngine.js      # WebSocket 引擎（飛機推播）
 │   ├── crawler.js           # 多源 ADS-B 資料抓取
-│   ├── accountPool.js       # OpenSky 帳號池管理
 │   ├── controllers/         # flightController
 │   ├── db/                  # SQLite 存取層（trackStore、metarStore 等）
-│   ├── workers/             # 背景任務
 │   ├── data/                # 機型、機場、航線等靜態資料
 │   └── __tests__/           # 單元測試 + API 整合測試
 ├── client/
@@ -222,17 +220,17 @@ systemctl --user restart aerostrat.service
 
 ## 環境變數
 
-`backend/.env` 設定：
+`backend/.env` 設定（完整清單與說明見 `backend/.env.example`）：
 
 ```env
 # 監控頁面密碼（/monitor 路徑，session-based）
 MONITOR_PASSWORD=<自設密碼>
 
-# OpenSky 帳號池（選填，最多 5 組；額度用盡時自動輪替）
-OPENSKY_USER1=
-OPENSKY_PASS1=
-OPENSKY_USER2=
-OPENSKY_PASS2=
+# 上游 User-Agent 的聯絡網址（planespotters 照片需要，否則只剩低解析縮圖）
+UPSTREAM_CONTACT_URL=https://example.com/contact
+
+# 軌跡預測（預設關閉；設 1 並啟動 aerostrat-trajectory-predictor.service 才會恢復）
+TRAJECTORY_PREDICTOR_ENABLED=
 
 # API Keys（選填，增加資料來源）
 AERODATABOX_API_KEY=
