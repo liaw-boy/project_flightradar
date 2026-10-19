@@ -21,6 +21,11 @@ describe('coverageArea.inCoverage', () => {
         ['Hong Kong', 22.31, 113.91],
         ['Manila', 14.51, 121.02],
         ['Vladivostok', 43.40, 132.15],
+        // Just outside the Korea Strait / Sea of Japan edge — catch boundary drift.
+        ['Pohang', 36.03, 129.37],
+        ['Ulsan', 35.54, 129.31],
+        ['Gangneung', 37.75, 128.90],
+        ['Qingdao', 36.27, 120.38],
         ['Beijing', 40.08, 116.58],
     ])('drops %s', (_name, lat, lon) => expect(inCoverage(lat, lon)).toBe(false));
 

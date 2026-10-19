@@ -50,6 +50,9 @@ describe('fetchGlobalBaseline total-outage alert', () => {
         const { fetchGlobalBaseline } = makePollers();
         await fetchGlobalBaseline();
 
+        // Feeder-only / no-free-API sources must never be called (they only 403).
+        expect(global.fetch.mock.calls.some(c => /\/v2\/snapshot|airplanes\.live/.test(String(c[0])))).toBe(false);
+
         const alerts = errorSpy.mock.calls.filter(c => c[0] === 'ALERT');
         expect(alerts).toHaveLength(0);
         expect(getGlobalPlanesCache().stale).toBe(true);
@@ -99,7 +102,9 @@ describe('fetchGlobalBaseline total-outage alert', () => {
         await fetchGlobalBaseline(); // recovers — counter resets
         cbReset('adsb.fi-v3', 0, 0);
         mode = 'fail';
-        await fetchGlobalBaseline(); // fails again — outage cycle 1, not 4th consecutive
+        // 7 more failed cycles: still under the 8-cycle threshold only if the
+        // recovery really reset the counter (2 + 7 would cross it otherwise).
+        for (let i = 0; i < 7; i++) await fetchGlobalBaseline();
 
         const alerts = errorSpy.mock.calls.filter(c => c[0] === 'ALERT');
         expect(alerts).toHaveLength(0);
