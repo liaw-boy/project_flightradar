@@ -10,6 +10,10 @@ import MapView from './components/MapView';
 import PlaneList from './components/PlaneList';
 import StatsPanel from './components/StatsPanel';
 import FlightBoard from './components/FlightBoard';
+
+// [2026-10-08] Flight board paused (its fids-board backend is stopped). Build with
+// VITE_FLIGHT_BOARD_ENABLED=1 to bring the button and board back.
+const FLIGHT_BOARD_ENABLED = import.meta.env.VITE_FLIGHT_BOARD_ENABLED === '1';
 import ErrorBoundary from './components/ErrorBoundary';
 import { useFlightData } from './hooks/useFlightData';
 import { useI18n } from './hooks/useI18n';
@@ -574,10 +578,10 @@ export default function App() {
                 onToggleTheme={handleToggleTheme}
                 onRecenter={handleRecenter}
                 showBoard={showBoard}
-                onToggleBoard={() => setShowBoard(v => !v)}
+                onToggleBoard={FLIGHT_BOARD_ENABLED ? () => setShowBoard(v => !v) : undefined}
             />
 
-            {showBoard && <FlightBoard onClose={() => setShowBoard(false)} isMobile={isMobile} />}
+            {FLIGHT_BOARD_ENABLED && showBoard && <FlightBoard onClose={() => setShowBoard(false)} isMobile={isMobile} />}
 
             {/* Right Status Column */}
             <div className="right-hud">

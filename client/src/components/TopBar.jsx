@@ -117,13 +117,15 @@ export default function TopBar({
                     <Search size={16} />
                 </button>
 
-                <button
-                    className={`tb-btn tb-icon-btn ${showBoard ? 'active' : ''}`}
-                    onClick={onToggleBoard}
-                    title={showBoard ? '回到地圖' : '機場起降看板'}
-                >
-                    <LayoutList size={16} />
-                </button>
+                {onToggleBoard && (
+                    <button
+                        className={`tb-btn tb-icon-btn ${showBoard ? 'active' : ''}`}
+                        onClick={onToggleBoard}
+                        title={showBoard ? '回到地圖' : '機場起降看板'}
+                    >
+                        <LayoutList size={16} />
+                    </button>
+                )}
 
                 <button
                     className="tb-btn tb-icon-btn"

@@ -42,6 +42,83 @@ const FAILURE_TIERS = {
     transient:   { baseMs: 10_000, maxMs: 5 * 60_000 },
 };
 
+// [2026-10-06] Breaker state used to live only in memory, so every restart
+// (deploy, host reboot) forgot that a source was blocked and re-probed all
+// of them within the same second — observed 2026-10-06 02:53:13: al-mil,
+// al-ladd and adsb.fi-snap all 403'd again right after a reboot, each one
+// back at "fail #1". Per adsb.fi's policy every 403/429 counts toward the
+// restriction, so restarts kept re-arming the ban. Persist the long-lived
+// tiers (blocked / rateLimited) and restore them on load, so cooldowns and
+// their escalation survive a restart. Transient blips aren't worth keeping.
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const PERSIST_TIERS = new Set(['blocked', 'rateLimited']);
+const PERSIST_MAX_AGE_MS = 48 * 60 * 60_000; // drop entries whose cooldown ended >48h ago
+const SAFE_KEY = /^[A-Za-z0-9._-]{1,40}$/;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_RESTORED_COOLDOWN_MS = 24 * 60 * 60_000; // longest tier cooldown (blocked.maxMs)
+const MAX_RESTORED_FAILS = 50;
+const STATE_FILE = process.env.CB_STATE_FILE || path.join(__dirname, '..', 'data', 'circuit-breaker-state.json');
+const PERSIST_ENABLED = !process.env.JEST_WORKER_ID;
+
+function loadPersistedState() {
+    if (!PERSIST_ENABLED) return;
+    let saved;
+    try {
+        saved = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    } catch (e) {
+        if (e.code !== 'ENOENT') logger.warn('CB', `ignoring unreadable breaker state file: ${e.message}`);
+        return;
+    }
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return;
+    const now = Date.now();
+    const restored = [];
+    for (const [k, v] of Object.entries(saved)) {
+        // The file is plain JSON on disk: treat it as untrusted. Whitelist keys (and refuse
+        // prototype-polluting ones — JSON.parse makes "__proto__" an own key), require finite
+        // numbers, and clamp so a bad value can't block a source forever.
+        if (!SAFE_KEY.test(k) || FORBIDDEN_KEYS.has(k)) continue;
+        if (!v || typeof v !== 'object' || !PERSIST_TIERS.has(v.tier) || !Number.isFinite(v.cbUntil)) continue;
+        if (v.cbUntil < now - PERSIST_MAX_AGE_MS) continue;
+        const cbUntil = Math.min(v.cbUntil, now + MAX_RESTORED_COOLDOWN_MS);
+        sourceHealth[k] = {
+            cbUntil,
+            consecutiveFails: Math.min(MAX_RESTORED_FAILS, Math.max(1, Math.floor(Number(v.consecutiveFails)) || 1)),
+            tier: v.tier,
+            lastFailReason: typeof v.lastFailReason === 'string' ? v.lastFailReason : null,
+        };
+        restored.push(`${k}(${v.tier}, ${Math.max(0, Math.ceil((cbUntil - now) / 60_000))} min left, fail #${sourceHealth[k].consecutiveFails})`);
+    }
+    if (restored.length) logger.info('CB', `restored breaker state: ${restored.join(', ')}`);
+}
+
+let _persistTimer = null;
+function schedulePersist() {
+    if (!PERSIST_ENABLED || _persistTimer) return;
+    _persistTimer = setTimeout(() => {
+        _persistTimer = null;
+        const out = {};
+        for (const [k, v] of Object.entries(sourceHealth)) {
+            if (v && PERSIST_TIERS.has(v.tier)) {
+                out[k] = { cbUntil: v.cbUntil, consecutiveFails: v.consecutiveFails, tier: v.tier, lastFailReason: v.lastFailReason ?? null };
+            }
+        }
+        // Unique temp name + 'wx' (O_EXCL): never follows a pre-planted symlink or clobbers a
+        // file another process left in the (group-writable) data dir.
+        const tmp = `${STATE_FILE}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+        fs.promises.writeFile(tmp, JSON.stringify(out), { flag: 'wx', mode: 0o600 })
+            .then(() => fs.promises.rename(tmp, STATE_FILE))
+            .catch(e => {
+                logger.warn('CB', `failed to persist breaker state: ${e.message}`);
+                fs.promises.unlink(tmp).catch(() => {});
+            });
+    }, 1000);
+    _persistTimer.unref?.();
+}
+
+loadPersistedState();
+
 const cbOpen = k => (sourceHealth[k]?.cbUntil || 0) > Date.now();
 
 function classifyFailure(reason = '') {
@@ -75,6 +152,7 @@ const cbTrip = (k, reasonOrMs) => {
         lastFailReason: typeof reasonOrMs === 'string' ? reasonOrMs : (prev?.lastFailReason ?? null),
     };
     logger.warn('CB', `${k} tripped — ${tierKey ? `tier=${tierKey} (${reasonOrMs})` : 'explicit-ms'}, cooldown=${Math.round(backoffMs / 1000)}s, fail #${consecutiveFails}`);
+    if (PERSIST_TIERS.has(tierKey) || PERSIST_TIERS.has(prev?.tier)) schedulePersist();
 
     // [2026-09-29] A source sitting in the "blocked" tier (confirmed
     // 403/429 access-denial, up to a 24h cooldown) used to produce zero
@@ -98,6 +176,7 @@ const cbReset = (k, count, latency) => {
     const prev = sourceHealth[k];
     const recoveringFromBlock = prev?.tier === 'blocked' && (prev.cbUntil || 0) > 0;
     sourceHealth[k] = { cbUntil: 0, consecutiveFails: 0, lastOk: Date.now(), lastCount: count, lastLatency: latency };
+    if (PERSIST_TIERS.has(prev?.tier)) schedulePersist();
     if (recoveringFromBlock) {
         notifyDiscord({
             icon: 'outageUp', color: 'green',

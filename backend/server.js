@@ -1,5 +1,6 @@
 const config = require('./config');
 const logger = require('./logger');
+require("./utils/runtimeStats").install(); // [2026-10-06] log-only upstream request counts + event-loop lag
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const compression = require('compression');
@@ -1316,14 +1317,25 @@ app.get('/api/flight-trace/:hex', async (req, res) => {
         }
 
         // 2. 【API 補全 (ADSB.lol)】
+        // [2026-10-08] Own breaker key: every map click used to hit adsb.lol's
+        // trace endpoint even while it was answering 403/503, re-arming any
+        // restriction on our IP. Kept separate from 'adsb.lol' so it never
+        // pauses the global baseline poll.
+        if (cbOpen('adsb.lol-trace')) {
+            logSuppressedSource('adsb.lol-trace');
+            return res.json({ hex, source: 'unavailable', trace: [] });
+        }
+        const t0 = performance.now();
         const fallbackRes = await fetch(`https://api.adsb.lol/v2/trace/${hex}`, {
             signal: AbortSignal.timeout(5000)
-        });
+        }).catch(e => { cbTrip('adsb.lol-trace', e.message); throw e; });
 
         if (!fallbackRes.ok) {
             if (fallbackRes.status === 404) return res.json({ hex, source: 'not_found', trace: [] });
+            cbTrip('adsb.lol-trace', `HTTP ${fallbackRes.status}`);
             throw new Error(`ADSB.lol trace failed: ${fallbackRes.status}`);
         }
+        cbReset('adsb.lol-trace', 1, Math.round(performance.now() - t0));
 
         const data = await fallbackRes.json();
         let backfilledTrace = [];
@@ -1723,25 +1735,65 @@ app.get('/api/airport/:code', async (req, res) => {
 // [v12.5] ADSB.lol Static DB Proxy (CORS-safe)
 // Frontend calls /api/adsb-static/:prefix → backend fetches from api.adsb.lol
 // ==========================================
-app.get('/api/adsb-static/:prefix', async (req, res) => {
-    const prefix = req.params.prefix.replace(/[^0-9a-f]/gi, '').toLowerCase().slice(0, 2);
-    if (!prefix) return res.status(400).json({ error: 'Invalid prefix' });
+// [2026-10-08] Every cold page load (e.g. the 30-min e2e smoke test) fanned
+// out to dozens of prefixes, each a fresh upstream request with no breaker and
+// no logging — 490 silent adsb.lol 403s in 9 h. Now: server-side cache per
+// prefix, one in-flight request per prefix, and a breaker that stops calling
+// upstream while it is refusing us. Failures still return {} with 200.
+const ADSB_STATIC_TTL_MS = 6 * 60 * 60 * 1000;
+const ADSB_STATIC_MAX_ENTRIES = 64; // insertion-ordered Map → oldest evicted first
+const _adsbStaticCache = new Map(); // prefix -> { data, at }
+const _adsbStaticInFlight = new Map(); // prefix -> Promise<data|null>
+
+async function fetchAdsbStatic(prefix) {
+    const t0 = performance.now();
     try {
         const upstream = await fetch(`https://api.adsb.lol/v2/static/db/${prefix}.json`, {
             signal: AbortSignal.timeout(5000)
         });
-        // Always return 200 to client — upstream failures are silent graceful empties.
-        // Forwarding 503/504 would flood browser console with red errors.
         if (!upstream.ok) {
-            return res.status(200).json({});
+            if (upstream.status !== 404) cbTrip('adsb.lol-static', `HTTP ${upstream.status}`);
+            return null;
         }
         const data = await upstream.json();
-        res.setHeader('Cache-Control', 'public, max-age=3600');
-        res.json(data);
+        cbReset('adsb.lol-static', 1, Math.round(performance.now() - t0));
+        _adsbStaticCache.delete(prefix);
+        _adsbStaticCache.set(prefix, { data, at: Date.now() });
+        if (_adsbStaticCache.size > ADSB_STATIC_MAX_ENTRIES) {
+            _adsbStaticCache.delete(_adsbStaticCache.keys().next().value);
+        }
+        return data;
     } catch (e) {
-        // Timeout or network error → empty response, not an error from client's perspective
-        res.status(200).json({});
+        cbTrip('adsb.lol-static', e.message);
+        return null;
     }
+}
+
+app.get('/api/adsb-static/:prefix', async (req, res) => {
+    const prefix = req.params.prefix.replace(/[^0-9a-f]/gi, '').toLowerCase().slice(0, 2);
+    if (!prefix) return res.status(400).json({ error: 'Invalid prefix' });
+
+    const cached = _adsbStaticCache.get(prefix);
+    if (cached && Date.now() - cached.at < ADSB_STATIC_TTL_MS) {
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        return res.json(cached.data);
+    }
+    // Always return 200 to client — upstream failures are silent graceful empties.
+    // Forwarding 503/504 would flood browser console with red errors.
+    if (cbOpen('adsb.lol-static')) {
+        logSuppressedSource('adsb.lol-static');
+        return res.status(200).json(cached ? cached.data : {});
+    }
+
+    let pending = _adsbStaticInFlight.get(prefix);
+    if (!pending) {
+        pending = fetchAdsbStatic(prefix).finally(() => _adsbStaticInFlight.delete(prefix));
+        _adsbStaticInFlight.set(prefix, pending);
+    }
+    const data = await pending;
+    if (!data) return res.status(200).json(cached ? cached.data : {});
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.json(data);
 });
 
 // ==========================================
@@ -2690,7 +2742,10 @@ function getAirportInfo(code) {
     return code ? globalAirportsDB[code] : null;
 }
 registerFidsRoutes(app, { queryFlights, getStats, listBoardAirports, getAirportInfo });
-startFidsBoardSync();
+// [2026-10-08] Paused by default: the fids-board service (127.0.0.1:3800) is stopped, so every
+// refresh just failed (16 errors / 5 min). Set FIDS_BOARD_ENABLED=1 to resume syncing.
+if (process.env.FIDS_BOARD_ENABLED === '1') startFidsBoardSync();
+else logger.info('FIDS', 'FIDS board sync paused (set FIDS_BOARD_ENABLED=1 to resume)');
 
 // ── API 404 firewall — must stay last among /api/* routes ──────────────────
 

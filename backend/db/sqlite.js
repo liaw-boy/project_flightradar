@@ -17,11 +17,14 @@ const DB_PATH = process.env.AEROSTRAT_DB_PATH || path.join(DB_DIR, 'aerostrat.db
 if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true });
 
 const db = new Database(DB_PATH);
+require('./slowQueryLog').instrument(db); // [2026-10-08] log statements slower than 200ms
 
 // WAL mode: concurrent reads don't block writes
 db.pragma('journal_mode = WAL');
 db.pragma('synchronous = NORMAL');
-db.pragma('cache_size = -32000');   // 32MB page cache
+// [2026-10-08] 32MB -> 256MB: with a 15GB DB the tiny cache made every INSERT/DELETE a
+// cold-page disk read (slow-query log: 5000-row prune DELETEs took ~3s, ingest transactions up to 12s).
+db.pragma('cache_size = -262144');  // 256MB page cache
 db.pragma('temp_store = MEMORY');
 
 // ── Flight Sessions ────────────────────────────────────────────────────────
@@ -174,32 +177,42 @@ db.prepare("UPDATE users SET is_superadmin = 1, is_admin = 1 WHERE username = 'l
 // ── Batched TTL cleanup (24 h) — non-blocking, yields between chunks ─────
 const PRUNE_BATCH = 5000;            // ~120ms DELETE blocks — short enough for healthy event loop
 const PRUNE_PAUSE_MS = 500;          // 500ms pause — ample time for HTTP I/O between batches
+// [2026-10-08] The slow-query log measured 5000-row track_points DELETEs at 1-3.3s each (the
+// "~120ms" above no longer holds on a 40M-row table), freezing the event loop for seconds at a
+// time. Smaller batches keep each freeze short; ~900k rows/h expire, so 1000 rows per ~1s still
+// outpaces the ~250 rows/s ingest. Tunable via env without a code change.
+const TRACK_PRUNE_BATCH = Number(process.env.TRACK_PRUNE_BATCH) || 1000;
+const TRACK_PRUNE_PAUSE_MS = Number(process.env.TRACK_PRUNE_PAUSE_MS) || 250;
+let _trackPruneRunning = false; // hourly timer must not start a second chain on top of a long one
 const _pruneStmt = db.prepare(
     'DELETE FROM track_points WHERE rowid IN (SELECT rowid FROM track_points WHERE ts < ? LIMIT ?)'
 );
 
 function pruneOldTrackPoints() {
+    if (_trackPruneRunning) return;
+    _trackPruneRunning = true;
     const cutoff = Math.floor(Date.now() / 1000) - 24 * 3600;
     let totalDeleted = 0;
 
     function batch() {
         try {
-            const info = _pruneStmt.run(cutoff, PRUNE_BATCH);
+            const info = _pruneStmt.run(cutoff, TRACK_PRUNE_BATCH);
             totalDeleted += info.changes;
-            if (info.changes >= PRUNE_BATCH) {
+            if (info.changes >= TRACK_PRUNE_BATCH) {
                 if (totalDeleted % 500000 === 0) {
                     console.log(`[SQLite] Prune progress: ${totalDeleted} rows deleted so far…`);
                 }
-                setTimeout(batch, PRUNE_PAUSE_MS);
-            } else {
-                if (totalDeleted > 0) {
-                    console.log(`[SQLite] Pruned ${totalDeleted} track points older than 24h`);
-                }
-                db.pragma('wal_checkpoint(PASSIVE)');
+                setTimeout(batch, TRACK_PRUNE_PAUSE_MS);
+                return;
             }
+            if (totalDeleted > 0) {
+                console.log(`[SQLite] Pruned ${totalDeleted} track points older than 24h`);
+            }
+            db.pragma('wal_checkpoint(PASSIVE)');
         } catch (e) {
             console.error('[SQLite] Prune batch error:', e.message);
         }
+        _trackPruneRunning = false;
     }
     batch();
 }
