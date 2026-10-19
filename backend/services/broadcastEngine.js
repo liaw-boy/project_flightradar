@@ -84,6 +84,9 @@ const PREDICTOR_WINDOW_SIZE = 10; // must match ml_trajectory/model.py WINDOW_SI
 // infer_server.py's autoregressive extrapolation, not a fixed 1.
 const PREDICTOR_STEP_S = 5;
 const PREDICTION_SAMPLE_SLICES = 5;
+// [2026-10-19] Predictor turned off (service disabled; predictions were background-only
+// accuracy logging). Set TRAJECTORY_PREDICTOR_ENABLED=1 to resume calling it.
+const PREDICTOR_ENABLED = process.env.TRAJECTORY_PREDICTOR_ENABLED === '1';
 let _predictionCycle = 0;
 // Stable per-icao24 slice so each plane is sampled every Nth cycle, not at random.
 function _sampleSliceOf(icao24) {
@@ -299,6 +302,7 @@ async function _pruneAndBroadcastImpl() {
     const slice = _predictionCycle++ % PREDICTION_SAMPLE_SLICES;
     const predictItems = [];
     for (const [icao24, p] of masterStateMap) {
+        if (!PREDICTOR_ENABLED) break;
         if (_sampleSliceOf(icao24) !== slice) continue;
         // Training data is airborne-only (ml_trajectory/dataset.py's
         // `on_ground = 0` filter) — applying the model to a landed/taxiing
