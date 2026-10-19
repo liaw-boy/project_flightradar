@@ -2190,10 +2190,10 @@ app.get('/api/route/:icao24', async (req, res, next) => {
 
         // --- Layer 3b: AirLabs Routes DB (1000 req/month free) ---
         const AIRLABS_KEY = process.env.AIRLABS_API_KEY;
-        if (cleanCallsign && AIRLABS_KEY) {
+        if (cleanCallsign && AIRLABS_KEY && takeAirlabsBudget()) { // shared daily cap — see /api/route/external
             try {
                 const alRes = await fetch(
-                    `https://airlabs.co/api/v9/flights?flight_icao=${cleanCallsign}&api_key=${AIRLABS_KEY}`,
+                    `https://airlabs.co/api/v9/flights?flight_icao=${encodeURIComponent(cleanCallsign)}&api_key=${encodeURIComponent(AIRLABS_KEY)}`,
                     { signal: AbortSignal.timeout(5000) }
                 );
                 if (alRes.ok) {
@@ -2309,6 +2309,23 @@ app.get('/api/route/:icao24', async (req, res, next) => {
 // ==========================================
 // [Phase 11] 外部航線備援 API (External Route Proxy)
 // ==========================================
+// [2026-10-19] AirLabs' free plan is ~1,000 requests/month, and only found
+// routes were cached — every unknown callsign went upstream again. Misses are
+// now remembered for a while, and AirLabs calls are capped per day.
+const EXT_ROUTE_MISS_TTL_MS = 6 * 60 * 60 * 1000;
+const EXT_ROUTE_MISS_MAX = 2000; // insertion-ordered Map → oldest evicted first
+const _extRouteMisses = new Map(); // callsign -> timestamp of the miss
+const AIRLABS_DAILY_BUDGET = Number(process.env.AIRLABS_DAILY_BUDGET) || 30;
+let _airlabsDay = '';
+let _airlabsUsedToday = 0;
+function takeAirlabsBudget() {
+    const day = new Date().toISOString().slice(0, 10);
+    if (day !== _airlabsDay) { _airlabsDay = day; _airlabsUsedToday = 0; }
+    if (_airlabsUsedToday >= AIRLABS_DAILY_BUDGET) return false;
+    _airlabsUsedToday++;
+    return true;
+}
+
 app.get('/api/route/external', async (req, res) => {
     const callsign = String(req.query.callsign || '').toUpperCase().trim();
     if (!callsign) return res.status(400).json({ error: 'Callsign is required' });
@@ -2333,39 +2350,54 @@ app.get('/api/route/external', async (req, res) => {
         }
         // Partial route (e.g., spatial_inference with dep only) — continue to try enriching
 
+        const missAt = _extRouteMisses.get(callsign);
+        if (missAt && Date.now() - missAt < EXT_ROUTE_MISS_TTL_MS) {
+            return res.json({ callsign, noData: true, source: 'miss_cache' });
+        }
+
         console.log(`⚡ [DB MISS] No route cached for ${callsign}. Escalating to API/Mock...`);
 
         let externalData = null;
+        // A miss is only cached when every source actually answered "no route" —
+        // never on a timeout or an exhausted AirLabs budget, so a burst of junk
+        // requests can't park real callsigns in the miss cache.
+        let adsbdbAnswered = false;
+        let airlabsAnswered = false;
 
-        // --- Layer 2: AirLabs API Proxy ---
-        const AIRLABS_KEY = process.env.AIRLABS_API_KEY;
-        if (AIRLABS_KEY) {
-            const response = await fetch(`https://airlabs.co/api/v9/flights?flight_icao=${encodeURIComponent(callsign)}&api_key=${encodeURIComponent(AIRLABS_KEY)}`);
-            if (response.ok) {
-                const data = await response.json();
-                if (data.response && data.response.length > 0) {
-                    const flight = data.response[0];
-                    externalData = {
-                        dep: flight.dep_icao || flight.dep_iata,
-                        arr: flight.arr_icao || flight.arr_iata,
-                        source: 'airlabs_api'
-                    };
+        // --- Layer 2: adsbdb.com (free, community-sourced) — tried first to save AirLabs quota ---
+        try {
+            const adsbdbRes = await fetch(`https://api.adsbdb.com/v0/callsign/${encodeURIComponent(callsign)}`, {
+                headers: { 'User-Agent': 'AEROSTRAT/12.0' },
+                signal: AbortSignal.timeout(4000),
+            });
+            adsbdbAnswered = adsbdbRes.ok || adsbdbRes.status === 404;
+            if (adsbdbRes.ok) {
+                const adsbdbData = await adsbdbRes.json();
+                const fl = adsbdbData?.response?.flightroute;
+                if (fl?.origin?.icao_code && fl?.destination?.icao_code) {
+                    externalData = { dep: fl.origin.icao_code, arr: fl.destination.icao_code, source: 'adsbdb' };
                 }
             }
-        }
+        } catch (_) { /* timeout — skip */ }
 
-        // --- Layer 3: adsbdb.com fallback (free, community-sourced) ---
-        if (!externalData) {
+        // --- Layer 3: AirLabs API (paid quota) — last resort, capped per day ---
+        const AIRLABS_KEY = process.env.AIRLABS_API_KEY;
+        if (!AIRLABS_KEY) airlabsAnswered = true; // not configured — nothing more to ask
+        if (!externalData && AIRLABS_KEY && takeAirlabsBudget()) {
             try {
-                const adsbdbRes = await fetch(`https://api.adsbdb.com/v0/callsign/${encodeURIComponent(callsign)}`, {
-                    headers: { 'User-Agent': 'AEROSTRAT/12.0' },
-                    signal: AbortSignal.timeout(4000),
+                const response = await fetch(`https://airlabs.co/api/v9/flights?flight_icao=${encodeURIComponent(callsign)}&api_key=${encodeURIComponent(AIRLABS_KEY)}`, {
+                    signal: AbortSignal.timeout(5000),
                 });
-                if (adsbdbRes.ok) {
-                    const adsbdbData = await adsbdbRes.json();
-                    const fl = adsbdbData?.response?.flightroute;
-                    if (fl?.origin?.icao_code && fl?.destination?.icao_code) {
-                        externalData = { dep: fl.origin.icao_code, arr: fl.destination.icao_code, source: 'adsbdb' };
+                airlabsAnswered = response.ok;
+                if (response.ok) {
+                    const data = await response.json();
+                    if (data.response && data.response.length > 0) {
+                        const flight = data.response[0];
+                        externalData = {
+                            dep: flight.dep_icao || flight.dep_iata,
+                            arr: flight.arr_icao || flight.arr_iata,
+                            source: 'airlabs_api'
+                        };
                     }
                 }
             } catch (_) { /* timeout — skip */ }
@@ -2393,6 +2425,11 @@ app.get('/api/route/external', async (req, res) => {
         }
 
         // 無法得知任何資訊
+        if (adsbdbAnswered && airlabsAnswered) {
+            _extRouteMisses.delete(callsign);
+            _extRouteMisses.set(callsign, Date.now());
+            if (_extRouteMisses.size > EXT_ROUTE_MISS_MAX) _extRouteMisses.delete(_extRouteMisses.keys().next().value);
+        }
         return res.json({ callsign, noData: true, source: 'none' });
 
     } catch (err) {

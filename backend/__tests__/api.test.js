@@ -257,3 +257,23 @@ describe('12. Monitor Page', () => {
         expect(status).toBe(401);
     });
 });
+
+// ─────────────────────────────────────────────
+// 9. HARDENING
+// ─────────────────────────────────────────────
+describe('9. Hardening', () => {
+    test('GET /api/route/external rejects malformed callsigns before any upstream call', async () => {
+        for (const cs of ['A', 'ABC/../x', 'ABCDEFGHIJ', 'AB C']) {
+            const { status } = await get(`/api/route/external?callsign=${encodeURIComponent(cs)}`);
+            expect(status).toBe(400);
+        }
+    });
+
+    test('GET /api/events is not gzip-buffered', async () => {
+        const ctrl = new AbortController();
+        const res = await fetch(`${BASE}/api/events`, { headers: { 'Accept-Encoding': 'gzip' }, signal: ctrl.signal });
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-encoding')).toBeNull();
+        ctrl.abort();
+    });
+});
