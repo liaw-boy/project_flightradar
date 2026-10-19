@@ -200,7 +200,14 @@ const { apiLimiter, fusionLimiter, lookupLimiter, monitorLoginLimiter } = requir
 const { registerFrontendStatic, registerSvgRoutes, registerAirlineAssetRoutes } = require('./routes/staticAssets');
 
 app.use(corsMiddleware);
-app.use(compression()); // [v2.9.0] Gzip
+// SSE must not be gzip-buffered: res.write() chunks would sit in the
+// compressor and alerts would never reach the client.
+app.use(compression({
+    filter: (req, res) => {
+        if (req.path === '/api/events') return false;
+        return compression.filter(req, res);
+    },
+})); // [v2.9.0] Gzip
 app.use(logger.httpMiddleware); // [LOG] HTTP request logging (skips high-freq endpoints)
 
 // [v3.0] Security Headers — MUST run before any static/SPA route registration
@@ -229,6 +236,7 @@ app.use('/api', apiLimiter);
 app.use('/api/flight/complete-details', fusionLimiter);
 app.use('/api/flight-details', fusionLimiter);
 app.use('/api/lookup', lookupLimiter);
+app.use('/api/route/external', lookupLimiter); // paid AirLabs fan-out: same strict cap as /api/lookup
 app.use(cookieParser());
 app.use(express.json());
 
@@ -2302,8 +2310,11 @@ app.get('/api/route/:icao24', async (req, res, next) => {
 // [Phase 11] 外部航線備援 API (External Route Proxy)
 // ==========================================
 app.get('/api/route/external', async (req, res) => {
-    const callsign = (req.query.callsign || '').toUpperCase().trim();
+    const callsign = String(req.query.callsign || '').toUpperCase().trim();
     if (!callsign) return res.status(400).json({ error: 'Callsign is required' });
+    // Callsign is interpolated into upstream URLs below — reject anything that
+    // is not a plausible ICAO/IATA callsign before it reaches them.
+    if (!/^[A-Z0-9]{2,8}$/.test(callsign)) return res.status(400).json({ error: 'Invalid callsign' });
 
     console.log(`🌐 [EXT-ROUTE] Processing request for ${callsign}...`);
 
@@ -2329,7 +2340,7 @@ app.get('/api/route/external', async (req, res) => {
         // --- Layer 2: AirLabs API Proxy ---
         const AIRLABS_KEY = process.env.AIRLABS_API_KEY;
         if (AIRLABS_KEY) {
-            const response = await fetch(`https://airlabs.co/api/v9/flights?flight_icao=${callsign}&api_key=${AIRLABS_KEY}`);
+            const response = await fetch(`https://airlabs.co/api/v9/flights?flight_icao=${encodeURIComponent(callsign)}&api_key=${encodeURIComponent(AIRLABS_KEY)}`);
             if (response.ok) {
                 const data = await response.json();
                 if (data.response && data.response.length > 0) {
@@ -2346,7 +2357,7 @@ app.get('/api/route/external', async (req, res) => {
         // --- Layer 3: adsbdb.com fallback (free, community-sourced) ---
         if (!externalData) {
             try {
-                const adsbdbRes = await fetch(`https://api.adsbdb.com/v0/callsign/${callsign}`, {
+                const adsbdbRes = await fetch(`https://api.adsbdb.com/v0/callsign/${encodeURIComponent(callsign)}`, {
                     headers: { 'User-Agent': 'AEROSTRAT/12.0' },
                     signal: AbortSignal.timeout(4000),
                 });
