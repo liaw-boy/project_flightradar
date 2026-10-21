@@ -2,14 +2,14 @@
  * AEROSTRAT Backend Logger
  * - Log levels: DEBUG, INFO, WARN, ERROR
  * - Colorized console output with timestamps
- * - Daily rolling file: backend/logs/YYYY-MM-DD.log
+ * - Daily rolling file: backend/logs/YYYY-MM-DD.log (AEROSTRAT_LOG_DIR overrides the directory)
  * - Controlled by LOG_LEVEL env var (default: INFO)
  */
 
 const fs = require('fs');
 const path = require('path');
 
-const LOG_DIR = path.join(__dirname, 'logs');
+const LOG_DIR = process.env.AEROSTRAT_LOG_DIR || path.join(__dirname, 'logs');
 if (!fs.existsSync(LOG_DIR)) fs.mkdirSync(LOG_DIR, { recursive: true });
 
 const LEVEL_RANK = { DEBUG: 0, INFO: 1, WARN: 2, ERROR: 3 };

@@ -19,7 +19,11 @@
     "testMatch": [
       "**/__tests__/**/*.test.js"
     ],
-    "testTimeout": 15000
+    "testTimeout": 15000,
+    "setupFiles": [
+      "<rootDir>/jest.setup.js"
+    ],
+    "globalTeardown": "<rootDir>/jest.teardown.js"
   },
   "keywords": [],
   "author": "",

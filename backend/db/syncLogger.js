@@ -11,11 +11,11 @@
 const fs   = require('fs');
 const path = require('path');
 
-const STATUS_FILE    = path.join(__dirname, '..', 'data', 'sync-status.json');
-const ERROR_LOG_FILE = path.join(__dirname, '..', 'logs', 'sync-errors.log');
+const STATUS_FILE    = process.env.SYNC_STATUS_PATH || path.join(__dirname, '..', 'data', 'sync-status.json');
+const ERROR_LOG_FILE = process.env.SYNC_ERROR_LOG_PATH || path.join(__dirname, '..', 'logs', 'sync-errors.log');
 
 // Ensure logs dir exists
-const logsDir = path.join(__dirname, '..', 'logs');
+const logsDir = path.dirname(ERROR_LOG_FILE);
 if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
 
 // ── In-memory state ──────────────────────────────────────────────────────────

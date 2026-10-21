@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 
 const TTL_SECONDS = 90 * 24 * 3600;           // 90 days
-const PERSIST_PATH = path.join(__dirname, '..', 'data', 'aircraft_cache.json');
+const PERSIST_PATH = process.env.AIRCRAFT_CACHE_PATH || path.join(__dirname, '..', 'data', 'aircraft_cache.json');
 const PERSIST_INTERVAL = 5 * 60 * 1000;        // flush to disk every 5 min
 
 const cache = new NodeCache({ stdTTL: TTL_SECONDS, checkperiod: 3600, useClones: false });
@@ -48,7 +48,7 @@ function persistToDisk() {
         fs.writeFileSync(PERSIST_PATH, JSON.stringify(out));
     } catch (_) { /* non-fatal */ }
 }
-setInterval(persistToDisk, PERSIST_INTERVAL);
+setInterval(persistToDisk, PERSIST_INTERVAL).unref(); // never the only thing keeping the process alive
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 function normalizeKey(icao24) {

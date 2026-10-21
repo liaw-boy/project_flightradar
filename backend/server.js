@@ -1530,6 +1530,7 @@ const SCHEDULES_STATIC_FILE   = path.join(__dirname, 'data', 'schedules_static.j
 const GLOBAL_AIRPORTS_FILE    = path.join(__dirname, 'data', 'processed', 'airports_global.json');
 const GLOBAL_AIRLINES_FILE    = path.join(__dirname, 'data', 'processed', 'airlines.json');
 const AIRLINE_OVERRIDES_FILE  = path.join(__dirname, 'data', 'airline_overrides.json');
+const { loadAirlineOverrides } = require('./db/airlineOverrides');
 const OPENFLIGHTS_GLOBAL_FILE = path.join(__dirname, 'data', 'processed', 'schedules_global.json');
 const OPENFLIGHTS_PREFIX_FILE = path.join(__dirname, 'data', 'processed', 'airline_prefixes.json');
 const OPENAP_PERF_FILE        = path.join(__dirname, 'data', 'openap', 'aircraft_perf.json');
@@ -1555,20 +1556,10 @@ function loadGlobalData() {
         }
         // [2026-10-19] The generated table is stale for this region (TGW → "Tigerair
         // Australia", no Jetstar Japan/Starlux/...); apply the tracked corrections.
-        if (fs.existsSync(AIRLINE_OVERRIDES_FILE)) {
-            // Own try/catch: a malformed overrides file must not stop the data loads below.
-            try {
-                const overrides = JSON.parse(fs.readFileSync(AIRLINE_OVERRIDES_FILE, 'utf8'));
-                let applied = 0;
-                for (const [icao, v] of Object.entries(overrides)) {
-                    if (!/^[A-Z]{3}$/.test(icao) || !v || typeof v.name !== 'string') continue;
-                    globalAirlinesDB[icao] = { iata: typeof v.iata === 'string' ? v.iata : null, name: v.name };
-                    applied++;
-                }
-                console.log(`✈️ [GLOBAL] Applied ${applied} airline overrides.`);
-            } catch (e) {
-                console.error(`⚠️ [GLOBAL] Ignoring unreadable airline overrides: ${e.message}`);
-            }
+        {
+            const { applied, error } = loadAirlineOverrides(AIRLINE_OVERRIDES_FILE, globalAirlinesDB);
+            if (error) console.error(`⚠️ [GLOBAL] Ignoring unreadable airline overrides: ${error}`);
+            else if (applied) console.log(`✈️ [GLOBAL] Applied ${applied} airline overrides.`);
         }
         if (fs.existsSync(OPENFLIGHTS_GLOBAL_FILE)) {
             openflightsGlobalDB = JSON.parse(fs.readFileSync(OPENFLIGHTS_GLOBAL_FILE, 'utf8'));
@@ -2101,8 +2092,10 @@ app.get('/api/route/:icao24', async (req, res, next) => {
     if (req.params.icao24 === 'external') return next();
     const icao24 = req.params.icao24.toLowerCase();
     if (!isValidIcao24(icao24)) return res.status(400).json({ error: 'Invalid ICAO24 format' });
-    const queryCallsign = (req.query.callsign || '').toUpperCase();
-    const cleanCallsign = queryCallsign.replace(/[^A-Z0-9]/g, '');
+    // String(): ?callsign=a&callsign=b arrives as an array. The callsign goes
+    // into upstream URLs below, so cap it at the 8 characters ADS-B allows.
+    const cleanCallsign = String(req.query.callsign || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleanCallsign.length > 8) return res.status(400).json({ error: 'Invalid callsign' });
 
     // Ground-truth plausibility check (see findGroundAirportForPlane/
     // isPlausibleRoute near findNearestAirport) — reject a resolved route
@@ -2175,70 +2168,32 @@ app.get('/api/route/:icao24', async (req, res, next) => {
     }
 
     try {
-        // --- Layer 3a: adsbdb.com (free, no quota) ---
+        // --- Layers 3a/3b: adsbdb (free), then AirLabs (paid, capped per day
+        // site-wide and per client), shared with /api/route/external ---
         if (cleanCallsign) {
-            try {
-                const adsbdbRes = await fetch(`https://api.adsbdb.com/v0/callsign/${cleanCallsign}`, {
-                    headers: { 'User-Agent': 'AEROSTRAT/12.0' },
-                    signal: AbortSignal.timeout(4000),
-                });
-                if (adsbdbRes.ok) {
-                    const adsbdbData = await adsbdbRes.json();
-                    const fl = adsbdbData?.response?.flightroute;
-                    if (fl?.origin?.icao_code && fl?.destination?.icao_code &&
-                        isPlausibleRoute(groundAirport, fl.origin.icao_code, fl.destination.icao_code)) {
-                        console.log(`✅ [ADSBDB] Route for ${cleanCallsign}: ${fl.origin.icao_code} → ${fl.destination.icao_code}`);
-                        const result = {
-                            icao24, callsign: cleanCallsign,
-                            departureAirport: fl.origin.icao_code,
-                            arrivalAirport: fl.destination.icao_code,
-                            source: 'adsbdb',
-                        };
-                        routeCache.set(icao24, { data: result, timestamp: Date.now() });
-                        Route.findOneAndUpdate(
-                            { callsign: cleanCallsign },
-                            { $set: { departureAirport: fl.origin.icao_code, arrivalAirport: fl.destination.icao_code, source: 'adsbdb', lastUpdated: new Date() } },
-                            { upsert: true }
-                        ).catch(() => null);
-                        return res.json(result);
-                    }
-                }
-            } catch (_) { /* adsbdb timeout — continue */ }
-        }
-
-        // --- Layer 3b: AirLabs Routes DB (1000 req/month free) ---
-        const AIRLABS_KEY = process.env.AIRLABS_API_KEY;
-        if (cleanCallsign && AIRLABS_KEY && takeAirlabsBudget()) { // shared daily cap — see /api/route/external
-            try {
-                const alRes = await fetch(
-                    `https://airlabs.co/api/v9/flights?flight_icao=${encodeURIComponent(cleanCallsign)}&api_key=${encodeURIComponent(AIRLABS_KEY)}`,
-                    { signal: AbortSignal.timeout(5000) }
-                );
-                if (alRes.ok) {
-                    const alData = await alRes.json();
-                    const fl = alData?.response?.[0];
-                    const dep = fl?.dep_icao || fl?.dep_iata;
-                    const arr = fl?.arr_icao || fl?.arr_iata;
-                    if (dep && arr && isPlausibleRoute(groundAirport, dep, arr)) {
-                        console.log(`✅ [AIRLABS] Route for ${cleanCallsign}: ${dep} → ${arr}`);
-                        const result = { icao24, callsign: cleanCallsign, departureAirport: dep, arrivalAirport: arr, source: 'airlabs' };
-                        routeCache.set(icao24, { data: result, timestamp: Date.now() });
-                        Route.findOneAndUpdate(
-                            { callsign: cleanCallsign },
-                            { $set: { departureAirport: dep, arrivalAirport: arr, source: 'airlabs', lastUpdated: new Date() } },
-                            { upsert: true }
-                        ).catch(() => null);
-                        return res.json(result);
-                    }
-                }
-            } catch (_) { /* airlabs timeout — continue */ }
+            const { route: ext } = await externalRoutes.resolve(cleanCallsign, {
+                clientKey: routeClientKey(req),
+                accept: (dep, arr) => isPlausibleRoute(groundAirport, dep, arr),
+            });
+            if (ext) {
+                const source = ext.source === 'airlabs_api' ? 'airlabs' : ext.source;
+                console.log(`✅ [${source.toUpperCase()}] Route for ${cleanCallsign}: ${ext.dep} → ${ext.arr}`);
+                const result = { icao24, callsign: cleanCallsign, departureAirport: ext.dep, arrivalAirport: ext.arr, source };
+                routeCache.set(icao24, { data: result, timestamp: Date.now() });
+                Route.findOneAndUpdate(
+                    { callsign: cleanCallsign },
+                    { $set: { departureAirport: ext.dep, arrivalAirport: ext.arr, source, lastUpdated: new Date() } },
+                    { upsert: true }
+                ).catch(() => null);
+                return res.json(result);
+            }
         }
 
         // --- Layer 3c: AeroDataBox real-time route lookup ---
         // Must come before spatial inference — provides the actual flight plan, not a position guess.
         if (cleanCallsign) {
             const externalRoute = await fetchRouteData(cleanCallsign);
-            if (externalRoute && externalRoute.origin_iata && externalRoute.destination_iata &&
+            if (externalRoute && isAirportCode(externalRoute.origin_iata) && isAirportCode(externalRoute.destination_iata) &&
                 externalRoute.destination_iata !== '---' &&
                 isPlausibleRoute(groundAirport, externalRoute.origin_iata, externalRoute.destination_iata)) {
                 console.log(`✅ [AERODATABOX] Route for ${cleanCallsign}: ${externalRoute.origin_iata} → ${externalRoute.destination_iata}`);
@@ -2320,7 +2275,8 @@ app.get('/api/route/:icao24', async (req, res, next) => {
         return res.json(noDataResult);
 
     } catch (e) {
-        res.json({ icao24, callsign: cleanCallsign, noData: true, error: e.message });
+        console.error('❌ [ROUTE] Lookup error:', e);
+        res.json({ icao24, callsign: cleanCallsign, noData: true, error: 'Internal server error' });
     }
 });
 
@@ -2330,19 +2286,19 @@ app.get('/api/route/:icao24', async (req, res, next) => {
 // [2026-10-19] AirLabs' free plan is ~1,000 requests/month, and only found
 // routes were cached — every unknown callsign went upstream again. Misses are
 // now remembered for a while, and AirLabs calls are capped per day.
-const EXT_ROUTE_MISS_TTL_MS = 6 * 60 * 60 * 1000;
-const EXT_ROUTE_MISS_MAX = 2000; // insertion-ordered Map → oldest evicted first
-const _extRouteMisses = new Map(); // callsign -> timestamp of the miss
-const AIRLABS_DAILY_BUDGET = Number(process.env.AIRLABS_DAILY_BUDGET) || 30;
-let _airlabsDay = '';
-let _airlabsUsedToday = 0;
-function takeAirlabsBudget() {
-    const day = new Date().toISOString().slice(0, 10);
-    if (day !== _airlabsDay) { _airlabsDay = day; _airlabsUsedToday = 0; }
-    if (_airlabsUsedToday >= AIRLABS_DAILY_BUDGET) return false;
-    _airlabsUsedToday++;
-    return true;
-}
+const { ipKeyGenerator } = require('express-rate-limit');
+const {
+    isAirportCode, createDailyBudget, createPerKeyDailyBudget, createMissCache, createExternalRouteResolver,
+} = require('./services/externalRoute');
+// One resolver for both route endpoints, so they share the budgets and misses.
+const externalRoutes = createExternalRouteResolver({
+    budget: createDailyBudget(Number(process.env.AIRLABS_DAILY_BUDGET) || 30),
+    clientBudget: createPerKeyDailyBudget(Number(process.env.AIRLABS_CLIENT_DAILY_BUDGET) || 5),
+    misses: createMissCache({ ttlMs: 6 * 60 * 60 * 1000, max: 2000 }),
+    getAirlabsKey: () => process.env.AIRLABS_API_KEY,
+});
+// ipKeyGenerator groups IPv6 clients by /56, as the rate limiters do.
+const routeClientKey = req => (req.ip ? ipKeyGenerator(req.ip) : 'unknown');
 
 app.get('/api/route/external', async (req, res) => {
     const callsign = String(req.query.callsign || '').toUpperCase().trim();
@@ -2368,57 +2324,12 @@ app.get('/api/route/external', async (req, res) => {
         }
         // Partial route (e.g., spatial_inference with dep only) — continue to try enriching
 
-        const missAt = _extRouteMisses.get(callsign);
-        if (missAt && Date.now() - missAt < EXT_ROUTE_MISS_TTL_MS) {
-            return res.json({ callsign, noData: true, source: 'miss_cache' });
-        }
-
         console.log(`⚡ [DB MISS] No route cached for ${callsign}. Escalating to API/Mock...`);
 
-        let externalData = null;
-        // A miss is only cached when every source actually answered "no route" —
-        // never on a timeout or an exhausted AirLabs budget, so a burst of junk
-        // requests can't park real callsigns in the miss cache.
-        let adsbdbAnswered = false;
-        let airlabsAnswered = false;
-
-        // --- Layer 2: adsbdb.com (free, community-sourced) — tried first to save AirLabs quota ---
-        try {
-            const adsbdbRes = await fetch(`https://api.adsbdb.com/v0/callsign/${encodeURIComponent(callsign)}`, {
-                headers: { 'User-Agent': 'AEROSTRAT/12.0' },
-                signal: AbortSignal.timeout(4000),
-            });
-            adsbdbAnswered = adsbdbRes.ok || adsbdbRes.status === 404;
-            if (adsbdbRes.ok) {
-                const adsbdbData = await adsbdbRes.json();
-                const fl = adsbdbData?.response?.flightroute;
-                if (fl?.origin?.icao_code && fl?.destination?.icao_code) {
-                    externalData = { dep: fl.origin.icao_code, arr: fl.destination.icao_code, source: 'adsbdb' };
-                }
-            }
-        } catch (_) { /* timeout — skip */ }
-
-        // --- Layer 3: AirLabs API (paid quota) — last resort, capped per day ---
-        const AIRLABS_KEY = process.env.AIRLABS_API_KEY;
-        if (!AIRLABS_KEY) airlabsAnswered = true; // not configured — nothing more to ask
-        if (!externalData && AIRLABS_KEY && takeAirlabsBudget()) {
-            try {
-                const response = await fetch(`https://airlabs.co/api/v9/flights?flight_icao=${encodeURIComponent(callsign)}&api_key=${encodeURIComponent(AIRLABS_KEY)}`, {
-                    signal: AbortSignal.timeout(5000),
-                });
-                airlabsAnswered = response.ok;
-                if (response.ok) {
-                    const data = await response.json();
-                    if (data.response && data.response.length > 0) {
-                        const flight = data.response[0];
-                        externalData = {
-                            dep: flight.dep_icao || flight.dep_iata,
-                            arr: flight.arr_icao || flight.arr_iata,
-                            source: 'airlabs_api'
-                        };
-                    }
-                }
-            } catch (_) { /* timeout — skip */ }
+        // --- Layers 2-3: adsbdb (free), then AirLabs (paid, daily-capped) ---
+        const { route: externalData, missCached } = await externalRoutes.resolve(callsign, { clientKey: routeClientKey(req) });
+        if (missCached) {
+            return res.json({ callsign, noData: true, source: 'miss_cache' });
         }
 
         if (externalData) {
@@ -2442,12 +2353,7 @@ app.get('/api/route/external', async (req, res) => {
             });
         }
 
-        // 無法得知任何資訊
-        if (adsbdbAnswered && airlabsAnswered) {
-            _extRouteMisses.delete(callsign);
-            _extRouteMisses.set(callsign, Date.now());
-            if (_extRouteMisses.size > EXT_ROUTE_MISS_MAX) _extRouteMisses.delete(_extRouteMisses.keys().next().value);
-        }
+        // 無法得知任何資訊 (definitive misses are remembered by the resolver)
         return res.json({ callsign, noData: true, source: 'none' });
 
     } catch (err) {

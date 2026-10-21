@@ -142,3 +142,6 @@ backend/ml_trajectory/artifacts/
 backend/data/circuit-breaker-state.json
 backend/data/circuit-breaker-state.json.tmp
 backend/data/circuit-breaker-state.json.*.tmp
+
+# unit-test scratch data (jest.setup.js)
+backend/.jest-tmp/
