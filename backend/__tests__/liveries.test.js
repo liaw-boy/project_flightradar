@@ -5,7 +5,7 @@ const path = require('path');
 const vm = require('vm');
 const Database = require('better-sqlite3');
 const { sourceHealth } = require('../state/appState');
-const { createLiveryTracker, buildRotations, predictNext, checkContinuity } = require('../services/liveries');
+const { createLiveryTracker, buildRotations, predictNext, checkContinuity, readLiveryList } = require('../services/liveries');
 
 const H = 3600_000;
 const T0 = 1_800_000_000_000;
@@ -17,7 +17,9 @@ const AIRPORTS = {
 const ROUTES = { TST100: ['RCSS', 'RCKH'], TST452: ['VHHH', 'RCKH'], TST431: ['RCKH', 'VHHH'] };
 
 let dir, db, clock, replies, calls;
+let list;
 beforeEach(() => {
+    list = [{ reg: 'X-TEST', icao24: HEX, type: 'B77W', airline: 'Test', livery: 'Test', region: 'HK' }];
     for (const k of Object.keys(sourceHealth)) delete sourceHealth[k];
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'livery-'));
     db = new Database(':memory:');
@@ -34,7 +36,7 @@ const session = (icao24, callsign, ms) => db.prepare('INSERT INTO flight_session
 function tracker() {
     return createLiveryTracker({
         db, now: () => clock.t, stateFile: path.join(dir, 'state.json'),
-        list: [{ reg: 'X-TEST', icao24: HEX, type: 'B77W', airline: 'Test', livery: 'Test', region: 'HK' }],
+        readList: () => ({ list, listUpdatedAt: null }),
         vrs: { lookupAirport: c => AIRPORTS[c] || null, lookup: c => ROUTES[c] ? { from: ROUTES[c][0], to: ROUTES[c][1] } : null },
         fetchImpl: async url => {
             calls.push(url);
@@ -268,6 +270,25 @@ test('one request a minute; a refusal opens the breaker instead of retrying', as
     clock.t += 60_000; await round(t);
     clock.t += 60_000; await round(t);
     expect(calls.filter(u => /adsb\.fi/.test(u))).toHaveLength(2);
+});
+
+test('a changed list is picked up without a restart; an unreadable one keeps the old', () => {
+    const t = tracker();
+    list = [...list, { ...list[0], reg: 'X-NEW', icao24: 'abcdef' }];
+    clock.t += 11 * 60_000;
+    t.poll({ gapMs: 0 });
+    expect(t.snapshot().aircraft).toHaveLength(2);
+    list = null;
+    clock.t += 11 * 60_000;
+    t.poll({ gapMs: 0 });
+    expect(t.snapshot().aircraft).toHaveLength(2);
+});
+
+test('a broken changes file at startup falls back to the reviewed list', () => {
+    const broken = () => { throw new Error('bad'); };
+    expect(readLiveryList(true, broken).list.length).toBeGreaterThan(50);
+    expect(readLiveryList(true, () => ({ added: [null], ended: {}, waiting: {} })).list.length).toBeGreaterThan(50);
+    expect(() => readLiveryList(false, broken)).toThrow('bad');
 });
 
 test('list: unique, well-formed aircraft', () => {
