@@ -54,6 +54,7 @@ li .photo{height:5rem;border-radius:.4rem}
 .tag.ground{background:var(--ochre-bg);color:var(--ochre)}
 .tag.tw{background:var(--brick-bg);color:var(--brick)}
 .line{font-weight:600}
+.ext{display:inline-block;font-size:.88rem;padding:.3rem 0}
 footer{color:var(--soft);font-size:.9rem;padding:2rem 0 3rem;display:grid;gap:.4rem;max-width:46rem}
 @media(max-width:56rem){li{grid-template-columns:7rem minmax(0,1fr);gap:.55rem .9rem;align-items:start}li .photo{grid-row:span 3;height:4.6rem}}
 @media(max-width:30rem){li{grid-template-columns:minmax(0,1fr)}li .photo{height:9rem;grid-row:auto}}
@@ -107,15 +108,16 @@ function where(a){const f=a.flight;
  if(!f)return'最近沒有飛行紀錄';
  return f.arr&&a.status!=='ground'?`最後往${city(f.arr)}，${ago(f.seenAt)}收到訊號`:`${ago(f.seenAt)}收到訊號`}
 const doubt=a=>a.ended?el('div','meta','塗裝可能已更換'):a.addedAt?el('div','meta','自動加入，塗裝未經人工確認'):null;
+const fr24=a=>{const n=el('a','ext','在 Flightradar24 查看');n.href=`https://www.flightradar24.com/data/aircraft/${encodeURIComponent(a.reg.toLowerCase())}`;n.target='_blank';n.rel='noopener noreferrer';n.setAttribute('aria-label',`在 Flightradar24 查看 ${a.reg}（開新分頁）`);return n};
 function bigCard(a){const p=progress(a),i=el('i'),t=el('div','track',i);
  if(p){i.style.width=p.pct+'%';t.insertAdjacentHTML('beforeend','<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12c0-.8-.7-1.4-1.6-1.4h-5L9.600 2.500H7.700l2.700 8.100H5.700L4 8.300H2.500L3.600 12 2.500 15.700H4l1.700-2.300h4.700l-2.700 8.100h1.900l5.800-8.100h5c.9 0 1.600-.6 1.600-1.400z"/></svg>');t.lastChild.style.left=p.pct+'%'}
  const end=(x,c)=>el('div',c,el('div','code',code(x)),el('div','city',city(x)));
- return el('article','big',photo(a,'big'),el('div','body',el('div','',el('div','name',a.livery),el('div','meta',`${a.airline}　${a.reg}　${a.type}`),doubt(a)),el('div','route',end(a.flight.dep),t,end(a.flight.arr,'end')),el('div','meta',`${a.flight.callsign}　${where(a)}`),el('div','credit',photo(a,'big').dataset.by||'')))}
+ return el('article','big',photo(a,'big'),el('div','body',el('div','',el('div','name',a.livery),el('div','meta',`${a.airline}　${a.reg}　${a.type}`),doubt(a),fr24(a)),el('div','route',end(a.flight.dep),t,end(a.flight.arr,'end')),el('div','meta',`${a.flight.callsign}　${where(a)}`),el('div','credit',photo(a,'big').dataset.by||'')))}
 function row(a){const f=a.flight,n=a.next,tags=el('div','',el('span','tag '+a.status,STATUS[a.status]));
  if(a.toTaiwan)tags.append(' ',el('span','tag tw',a.toTaiwan==='now'?'正飛往台灣':'下一班可能來台灣'));
  const leg=x=>x.dep&&x.arr?`${city(x.dep)} → ${city(x.arr)}`:'航線未知';
  return el('li','',photo(a,'row'),
-  el('div','',el('div','name',a.livery),el('div','meta',`${a.airline}　${a.reg}　${a.type}`),doubt(a)),
+  el('div','',el('div','name',a.livery),el('div','meta',`${a.airline}　${a.reg}　${a.type}`),doubt(a),fr24(a)),
   el('div','',tags,f?el('div','line',`${f.callsign}　${leg(f)}`):null,el('div','meta',where(a))),
   el('div','',el('span','label','推估下一班'),n?el('div','line',`${n.callsign}　${leg(n)}`):el('div','meta','紀錄不足，無法推估'),n?el('div','meta',`${n.at?`${n.at<Date.now()?'原估':'約'} ${clock(n.at)}`:'時間還無法估計'}，${n.confidence==='high'?'較有把握':'僅供參考'}`):null))}
 
