@@ -147,3 +147,5 @@ backend/data/circuit-breaker-state.json.*.tmp
 backend/.jest-tmp/
 backend/data/livery-state.json
 backend/data/livery-state.json.*.tmp
+backend/data/livery-changes.json
+backend/data/livery-changes.json.*.tmp

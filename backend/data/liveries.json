@@ -68,6 +68,5 @@
   {"reg": "JA05RK", "icao24": "8414a9", "type": "B738", "airline": "日本越洋航空", "livery": "鯨鯊噴射機 藍", "region": "JP"},
   {"reg": "JA06RK", "icao24": "84183d", "type": "B738", "airline": "日本越洋航空", "livery": "鯨鯊噴射機 粉", "region": "JP"},
   {"reg": "JA07RK", "icao24": "841bd1", "type": "B738", "airline": "日本越洋航空", "livery": "鯨鯊噴射機 綠", "region": "JP"},
-  {"reg": "JA08XJ", "icao24": "841ff4", "type": "A359", "airline": "日本航空", "livery": "大谷翔平 DREAM SHO JET", "region": "JP"},
   {"reg": "JA245J", "icao24": "84c29c", "type": "E190", "airline": "日本航空", "livery": "日本環球影城", "region": "JP"}
 ]

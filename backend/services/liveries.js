@@ -14,12 +14,14 @@ const { normalizeAcRecord } = require('./planeSources');
 const { lookupExternalRoute, createMissCache } = require('./externalRoute');
 const { upstreamUserAgent } = require('../utils/userAgent');
 const { inCoverage } = require('./coverageArea');
+const { emptyChanges, mergeList, readChanges, readSeed } = require('./liveryList');
 
 const HOUR = 60 * 60_000;
 const POLL_INTERVAL_MS = 60_000;
 const LIVE_MS = 5 * 60_000;          // heard within this = current position
 const SAME_FLIGHT_GAP_MS = 12 * HOUR; // same callsign again within this = one flight
 const SESSION_TIMEOUT_MS = 20 * 60_000; // server.js session reaper
+const LIST_RELOAD_MS = 10 * 60_000;
 const MAX_ROUND_MS = 9_500;          // 9.5 + 1.1 gap + 3 timeout leaves 1.1 s before the next 15 s round
 const MAX_TURN_MS = 30 * HOUR;
 const ROTATION_REFRESH_MS = 6 * HOUR;
@@ -108,13 +110,36 @@ function loadJson(file, fallback) {
     }
 }
 
+function readLiveryList(firstTime, changesOf = readChanges) {
+    const withChanges = changes => ({ list: mergeList(readSeed(), changes), listUpdatedAt: changes.updatedAt });
+    try { return withChanges(changesOf()); } catch (e) {
+        if (!firstTime) throw e;
+        logger.warn('LIVERY', `starting without list changes: ${e.message}`);
+        return withChanges(emptyChanges());
+    }
+}
+
 function createLiveryTracker({
     db, vrs,
-    list = loadJson(path.join(__dirname, '..', 'data', 'liveries.json'), []),
+    readList = readLiveryList,
     stateFile = process.env.LIVERY_STATE_PATH || path.join(__dirname, '..', 'data', 'livery-state.json'),
     now = () => Date.now(), fetchImpl = (...a) => fetch(...a),
 }) {
-    const planes = list.filter(a => /^[0-9a-f]{6}$/.test(a.icao24));
+    let planes = [], listUpdatedAt = null, listReadAt = -Infinity;
+    // The scheduled update writes a file; a bad one keeps the list already loaded.
+    function reloadList() {
+        if (now() - listReadAt < LIST_RELOAD_MS) return;
+        listReadAt = now();
+        try {
+            const next = readList(planes.length === 0);
+            planes = next.list.filter(a => /^[0-9a-f]{6}$/.test(a.icao24));
+            listUpdatedAt = next.listUpdatedAt;
+        } catch (e) {
+            logger.warn('LIVERY', `list not reloaded: ${e.message}`);
+        }
+    }
+    reloadList();
+
     // icao24 -> { callsign, startedAt, seenAt, lat, lng, altitude, heading, onGround }
     const seen = new Map(Object.entries(loadJson(stateFile, {}) || {}).filter(([k, v]) => /^[0-9a-f]{6}$/.test(k) && Number.isFinite(v?.seenAt)));
     const fetchedRoutes = new Map(); // callsign -> { dep, arr, at }, only flights the local route table lacks
@@ -163,6 +188,7 @@ function createLiveryTracker({
 
     // Called right after each regional round, so requests stay 1.1 s apart (adsb.fi: 1 req/s).
     async function poll({ gapMs = 1100, roundMs = 0 } = {}) {
+        reloadList();
         if (planes.length === 0 || now() - lastPollAt < POLL_INTERVAL_MS) return;
         if (roundMs > MAX_ROUND_MS) return; // slow round: never delay the map's next one
         if (cbOpen(BREAKER_KEY) || cbOpen('adsb.fi-v3')) return;
@@ -284,7 +310,7 @@ function createLiveryTracker({
         const boarding = status === 'ground' && entersTaiwan(route) && now() - live.posAt < LIVE_MS && live.lat != null && route.dep.lat != null
             && km(live, route.dep) < km(live, route.arr);
         return {
-            ...a, status,
+            ...a, source: undefined, status,
             position: live?.lat != null && (isLive ? now() - live.posAt < LIVE_MS : enRoute) ? { lat: live.lat, lng: live.lng, altitude: live.altitude || null, heading: live.heading, at: live.posAt } : null,
             flight: flight && { callsign: flight.callsign, seenAt: flight.seenAt, dep: route?.dep || null, arr: route?.arr || null },
             next: next && { callsign: next.callsign, at: next.at, confidence: next.confidence, dep: nextRoute?.dep || null, arr: nextRoute?.arr || null },
@@ -296,7 +322,7 @@ function createLiveryTracker({
     let cached = null, cachedAt = -Infinity;
     function snapshot() {
         if (now() - cachedAt >= SNAPSHOT_TTL_MS) {
-            cached = { updatedAt: lastOkAt, stale: feedStale(), aircraft: planes.map(describe) };
+            cached = { updatedAt: lastOkAt, stale: feedStale(), listUpdatedAt, aircraft: planes.map(describe) };
             cachedAt = now();
         }
         return cached;
@@ -305,4 +331,4 @@ function createLiveryTracker({
     return { poll, snapshot };
 }
 
-module.exports = { createLiveryTracker, buildRotations, predictNext, checkContinuity };
+module.exports = { createLiveryTracker, buildRotations, predictNext, checkContinuity, readLiveryList };
