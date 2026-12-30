@@ -38,7 +38,7 @@ section{margin-top:1.75rem}
 .track{height:4px;background:var(--line);border-radius:2px;position:relative}
 .track i{position:absolute;inset:0 auto 0 0;background:var(--brick);border-radius:2px;transition:width .6s ease-out}
 .track svg{position:absolute;top:50%;width:1.35rem;height:1.35rem;transform:translate(-50%,-50%);fill:var(--brick);transition:left .6s ease-out}
-.empty{background:var(--card);border:1px dashed var(--line);border-radius:.6rem;padding:1.25rem;color:var(--soft)}
+.empty{grid-column:1/-1;background:var(--card);border:1px dashed var(--line);border-radius:.6rem;padding:1.25rem;color:var(--soft)}
 .tools{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin-bottom:.9rem}
 .seg{display:flex;flex-wrap:wrap;gap:.35rem}
 button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:.45rem;min-height:2.75rem;padding:0 .9rem;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
@@ -81,7 +81,7 @@ const CITY={TPE:'台北桃園',TSA:'台北松山',KHH:'高雄',RMQ:'台中',TNN:
 const FILTERS=[['all','全部',()=>true],['TW','台灣',a=>a.region==='TW'],['HK','香港、澳門',a=>a.region==='HK'],['JP','日本',a=>a.region==='JP'],['soon','可能來台灣',a=>a.toTaiwan],['flying','飛行中',a=>a.status==='flying']];
 const STATUS={flying:'飛行中',ground:'在地面',silent:'沒有訊號',unknown:'資料中斷'};
 const $=id=>document.getElementById(id);
-let data=null,filter='all',query='',lastError=false;
+let loadedAt=0,data=null,filter='all',query='',lastError=false;
 const photos=new Map(); // icao24 -> Promise<{src,link,by}|null>
 
 // All text goes through textContent; only http(s) links are accepted from the API.
@@ -101,8 +101,8 @@ const boxes=new Map(); // reused across renders so photos do not fade in again e
 function photo(a,kind){const key=kind+a.icao24;if(boxes.has(key))return boxes.get(key);const b=el('a','photo');b.dataset.hex=a.icao24;b.dataset.alt=`${a.airline} ${a.livery} ${a.reg}`;b.target='_blank';b.rel='noopener';boxes.set(key,b);seenPhotos.observe(b);return b}
 
 function where(a){const f=a.flight;
- const lost=a.status!=='flying'&&a.toTaiwan==='now'&&progress(a);if(lost)return`${ago(f.seenAt)}收到訊號，當時距離目的地 ${lost.left.toLocaleString()} 公里`;
- if(a.status==='flying'){const p=progress(a);return p?`距離目的地 ${p.left.toLocaleString()} 公里`:a.position?`高度 ${Math.round(a.position.altitude*.3048).toLocaleString()} 公尺`:'位置不明'}
+ const lost=a.status!=='flying'&&a.toTaiwan==='now'&&progress(a);if(lost)return`${ago(a.position.at)}收到位置，當時距離目的地 ${lost.left.toLocaleString()} 公里`;
+ if(a.status==='flying'){const p=progress(a);return p?`距離目的地 ${p.left.toLocaleString()} 公里`:a.position?.altitude?`高度 ${Math.round(a.position.altitude*.3048).toLocaleString()} 公尺`:'位置不明'}
  if(!f)return'最近沒有飛行紀錄';
  return f.arr&&a.status!=='ground'?`最後往${city(f.arr)}，${ago(f.seenAt)}收到訊號`:`${ago(f.seenAt)}收到訊號`}
 function bigCard(a){const p=progress(a),i=el('i'),t=el('div','track',i);
@@ -120,9 +120,11 @@ function row(a){const f=a.flight,n=a.next,tags=el('div','',el('span','tag '+a.st
 function render(){
  $('status').textContent=!data?(lastError?'目前讀不到資料，稍後會自動重試':'正在讀取飛機位置'):!data.updatedAt?'正在等待第一次定位':`${ago(data.updatedAt)}更新，每分鐘自動更新${lastError?'（剛才更新失敗，稍後重試）':''}`;
  if(!data)return;
- const list=data.aircraft,inb=list.filter(a=>a.toTaiwan==='now');
+ // Our own server unreachable for a while: nothing on screen may still claim to be current.
+ const old=Date.now()-loadedAt>300000,stale=old||data.stale;
+ const list=old?data.aircraft.map(a=>({...a,status:'unknown',position:null,toTaiwan:a.toTaiwan==='now'?null:a.toTaiwan})):data.aircraft,inb=list.filter(a=>a.toTaiwan==='now');
  $('in-count').textContent=inb.length?`${inb.length} 架`:'';
- $('inbound').replaceChildren(...(inb.length?inb.map(bigCard):[el('p','empty',data.stale?'位置資料暫時中斷，現在無法判斷有沒有彩繪機正飛往台灣。':'目前沒有收到正從國外飛來台灣的彩繪機訊號。下面的「可能來台灣」列出下一班可能飛來的飛機。')]));
+ $('inbound').replaceChildren(...(inb.length?inb.map(bigCard):[el('p','empty',stale?'位置資料暫時中斷，現在無法判斷有沒有彩繪機正飛往台灣。':'目前沒有收到正從國外飛來台灣的彩繪機訊號。下面的「可能來台灣」列出下一班可能飛來的飛機。')]));
  const focused=document.activeElement?.dataset?.k;
  $('filters').replaceChildren(...FILTERS.map(([k,l,fn])=>{const b=el('button','',`${l} ${list.filter(fn).length}`);b.type='button';b.dataset.k=k;b.setAttribute('aria-pressed',k===filter);return b}));
  if(focused)$('filters').querySelector(`[data-k="${focused}"]`).focus();
@@ -132,7 +134,7 @@ function render(){
  $('list').replaceChildren(...(shown.length?shown.map(row):[el('li','','沒有符合的彩繪機')]))}
 $('filters').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;filter=b.dataset.k;b.focus();render()});
 $('q').addEventListener('input',e=>{query=e.target.value;render()});
-async function load(){try{const r=await fetch('/api/liveries');if(!r.ok)throw 0;const d=await r.json();lastError=false;data=d}catch{lastError=true}render()}
+async function load(){try{const r=await fetch('/api/liveries',{signal:AbortSignal.timeout(15000)});if(!r.ok)throw 0;const d=await r.json();lastError=false;data=d;loadedAt=Date.now()}catch{lastError=true}render()}
 load();setInterval(()=>{if(!document.hidden)load()},60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
 </script>

@@ -126,7 +126,7 @@ function createLiveryTracker({
     let resolving = false;
 
     const lastSessions = db.prepare(`SELECT callsign, start_time * 1000 AS start, end_time * 1000 AS end
-        FROM flight_sessions WHERE icao24 = ? AND callsign GLOB '[A-Z][A-Z][A-Z][0-9]*' ORDER BY start_time DESC LIMIT 6`);
+        FROM flight_sessions WHERE icao24 = ? AND callsign GLOB '[A-Z][A-Z][A-Z][0-9]*' ORDER BY start_time DESC LIMIT 200`);
     // shortcut: full scan (~0.4 s for a week of sessions), 4x a day; move to a worker if retention grows.
     const allSessions = db.prepare(`SELECT icao24, callsign, start_time * 1000 AS start
         FROM flight_sessions WHERE callsign GLOB '[A-Z][A-Z][A-Z][0-9]*' ORDER BY icao24, start_time`);
@@ -141,9 +141,12 @@ function createLiveryTracker({
             && (p.posTime == null || now() - p.posTime * 1000 < LIVE_MS);
         seen.set(p.icao24, {
             callsign, startedAt: sameFlight ? old.startedAt : now(), seenAt: now(),
-            lat: hasPos ? p.lat : null, lng: hasPos ? p.lng : null,
+            // The last good fix is kept for this flight: reception usually fades position first.
+            ...(hasPos ? { lat: p.lat, lng: p.lng, posAt: now() }
+                : sameFlight ? { lat: old.lat, lng: old.lng, posAt: old.posAt } : { lat: null, lng: null, posAt: null }),
             altitude: p.altitude, heading: p.heading,
-            onGround: p.onGround || (!p.altitude && (p.velocity || 0) < 40), // m/s; some report no altitude at the gate
+            // Some report no altitude at the gate. Without a speed (m/s) either, nothing changed.
+            onGround: p.onGround || (!p.altitude && (p.velocity == null ? !sameFlight || old.onGround : p.velocity < 40)),
         });
     }
 
@@ -202,8 +205,9 @@ function createLiveryTracker({
         const live = seen.get(icao24);
         if (!live) return recorded;
         if (!live.callsign) {
-            // In the air without a callsign: an old session would name the wrong flight.
             if (now() - live.seenAt >= LIVE_MS) return recorded;
+            if (live.onGround) return recorded;
+            // In the air without a callsign: an old session would name the wrong flight.
             return recorded?.open ? { ...recorded, seenAt: live.seenAt } : null;
         }
         if (recorded?.callsign === live.callsign && recorded.startedAt > live.startedAt - SAME_FLIGHT_GAP_MS) {
@@ -274,14 +278,17 @@ function createLiveryTracker({
         // 'unknown' = we could not ask; 'silent' = we asked and nobody hears it.
         const status = isLive ? (live.onGround ? 'ground' : 'flying') : feedStale() ? 'unknown' : 'silent';
         // Out of receiver range over the sea: still on its way until it should have landed.
-        const enRoute = status === 'flying' || (!isLive && live && !live.onGround && live.lat != null && route?.arr.lat != null
-            && live.callsign === flight.callsign && now() < live.seenAt + flightMs(live, route.arr) + HOUR / 3);
+        const enRoute = (status === 'flying' && live.altitude > 0) || (live && !live.onGround && live.lat != null && route?.arr.lat != null
+            && live.callsign === flight.callsign && now() < live.posAt + flightMs(live, route.arr) + HOUR / 3);
+        // At the gate abroad, already showing the flight that comes here.
+        const boarding = status === 'ground' && entersTaiwan(route) && now() - live.posAt < LIVE_MS && live.lat != null && route.dep.lat != null
+            && km(live, route.dep) < km(live, route.arr);
         return {
             ...a, status,
-            position: (isLive || enRoute) && live.lat != null ? { lat: live.lat, lng: live.lng, altitude: live.altitude, heading: live.heading } : null,
+            position: live?.lat != null && (isLive ? now() - live.posAt < LIVE_MS : enRoute) ? { lat: live.lat, lng: live.lng, altitude: live.altitude || null, heading: live.heading, at: live.posAt } : null,
             flight: flight && { callsign: flight.callsign, seenAt: flight.seenAt, dep: route?.dep || null, arr: route?.arr || null },
             next: next && { callsign: next.callsign, at: next.at, confidence: next.confidence, dep: nextRoute?.dep || null, arr: nextRoute?.arr || null },
-            toTaiwan: enRoute && entersTaiwan(route) ? 'now' : next && entersTaiwan(nextRoute) ? 'next' : null,
+            toTaiwan: enRoute && entersTaiwan(route) ? 'now' : boarding || (next && entersTaiwan(nextRoute)) ? 'next' : null,
         };
     }
 

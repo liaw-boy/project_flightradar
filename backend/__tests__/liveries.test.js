@@ -161,7 +161,67 @@ test('an arrival whose next flight comes to Taiwan is marked "next"', async () =
 
 test('at the gate without an altitude is on the ground; malformed records are skipped', async () => {
     replies.ac = [{ hex: 5 }, { hex: HEX, flight: 7 }, heard('TST452', { alt_baro: undefined, gs: 0 })];
-    expect(await round(tracker())).toMatchObject({ status: 'ground', toTaiwan: null });
+    expect(await round(tracker())).toMatchObject({ status: 'ground', toTaiwan: 'next' });
+});
+
+test('long parking under one callsign does not move the estimate', async () => {
+    for (let d = 1; d <= 3; d++) { session('ffffff', 'TST452', T0 - d * 24 * H); session('ffffff', 'TST431', T0 - d * 24 * H + 5 * H); }
+    for (let i = 0; i < 12; i++) session(HEX, 'TST452', T0 - 4 * H + i * H / 4);
+    replies.ac = [heard('TST452', { alt_baro: 'ground' })];
+    expect((await round(tracker())).next.at).toBe(T0 + H);
+});
+
+test('on the ground without a callsign still shows the recorded last flight', async () => {
+    session(HEX, 'TST431', T0 - 3 * H);
+    replies.ac = [heard('', { alt_baro: 'ground' })];
+    expect(await round(tracker())).toMatchObject({ status: 'ground', flight: { callsign: 'TST431' } });
+});
+
+test('boarding abroad for Taiwan counts as "next"; landed in Taiwan does not', async () => {
+    replies.ac = [heard('TST452', { alt_baro: 'ground', lat: 22.3, lon: 113.9 })];
+    expect((await round(tracker())).toTaiwan).toBe('next');
+    fs.rmSync(path.join(dir, 'state.json'), { force: true });
+    replies.ac = [heard('TST452', { alt_baro: 'ground', lat: 22.6, lon: 120.3 })];
+    expect((await round(tracker())).toTaiwan).toBeNull();
+});
+
+test('fading reception: a record without altitude, speed or position does not end the approach', async () => {
+    replies.ac = [heard('TST452')];
+    const t = tracker();
+    await round(t);
+    clock.t += 6 * 60_000;
+    replies.ac = [{ hex: HEX, flight: 'TST452' }];
+    expect(await round(t)).toMatchObject({ status: 'flying', toTaiwan: 'now', position: null });
+    clock.t += 10 * 60_000;
+    replies.ac = [];
+    expect(await round(t)).toMatchObject({ status: 'silent', toTaiwan: 'now', position: { lat: 22.4 } });
+});
+
+test('landed out of sight: bare or position-less records do not keep it inbound or boarding', async () => {
+    replies.ac = [heard('TST452', { lat: 21, lon: 114.5 })];
+    const t = tracker();
+    await round(t);
+    clock.t += 3 * H;
+    replies.ac = [{ hex: HEX, flight: 'TST452' }];
+    expect((await round(t)).toTaiwan).toBeNull();
+    clock.t += 60_000; // past the shared snapshot
+    replies.ac = [{ hex: HEX, flight: 'TST452', alt_baro: 'ground' }];
+    expect(await round(t)).toMatchObject({ status: 'ground', toTaiwan: null });
+});
+
+test('at the gate without a callsign keeps the time the old flight was really heard', async () => {
+    session(HEX, 'TST431', T0 - 72 * H);
+    replies.ac = [heard('', { alt_baro: 'ground' })];
+    expect((await round(tracker())).flight.seenAt).toBeLessThan(T0 - 70 * H);
+});
+
+test('a bare record for a different flight does not inherit "airborne"', async () => {
+    replies.ac = [heard('TST452')];
+    const t = tracker();
+    await round(t);
+    clock.t += H;
+    replies.ac = [{ hex: HEX, flight: 'TST999' }];
+    expect((await round(t)).status).toBe('ground');
 });
 
 test('never asks when the map feed is backing off or its round ran long', async () => {
