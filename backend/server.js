@@ -197,6 +197,7 @@ const PORT = config.PORT;
 // ==========================================
 const { corsMiddleware, helmetMiddleware } = require('./middleware/security');
 const { apiLimiter, fusionLimiter, lookupLimiter, monitorLoginLimiter } = require('./middleware/rateLimiters');
+const { createPhotoCache } = require('./services/photoCache');
 const { registerFrontendStatic, registerSvgRoutes, registerAirlineAssetRoutes } = require('./routes/staticAssets');
 
 app.use(corsMiddleware);
@@ -1135,9 +1136,17 @@ registerHealthRoutes(app, {
 const { createTrackIngest } = require('./services/trackIngest');
 const { ingestTrackPoints } = createTrackIngest({ Route, TrackPoint, FlightSession, broadcastTrackPoint });
 
+const { createLiveryTracker } = require('./services/liveries');
+const liveries = createLiveryTracker({ db, vrs: VrsDb });
+app.get('/api/liveries', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(liveries.snapshot());
+});
+
 const { createPollers } = require('./services/pollers');
 const { fetchGlobalBaseline, enrichAndIngest } = createPollers({
     normalizeAcRecord, ingestTrackPoints, triggerBackgroundResolution,
+    afterRegion: roundMs => liveries.poll({ roundMs }),
 });
 
 // Non-primary instances (e.g. a staging deployment sharing the same upstream
@@ -1831,7 +1840,7 @@ app.get('/api/aircraft-shapes', async (req, res) => {
 // ==========================================
 // 飛機照片代理 (Planespotters.net) — 後端統一出口，避免前端直連
 // ==========================================
-app.get('/api/photos/:icao24', async (req, res) => {
+app.get('/api/photos/:icao24', createPhotoCache(), async (req, res) => {
     const { icao24 } = req.params;
     const { reg } = req.query;
 
