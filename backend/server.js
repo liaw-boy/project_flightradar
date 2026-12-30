@@ -1137,7 +1137,8 @@ const { createTrackIngest } = require('./services/trackIngest');
 const { ingestTrackPoints } = createTrackIngest({ Route, TrackPoint, FlightSession, broadcastTrackPoint });
 
 const { createLiveryTracker } = require('./services/liveries');
-const liveries = createLiveryTracker({ db, vrs: VrsDb });
+const { announceInbound } = require('./services/liveryAlert');
+const liveries = createLiveryTracker({ db, vrs: VrsDb, onInbound: announceInbound });
 app.get('/api/liveries', (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json(liveries.snapshot());

@@ -17,13 +17,12 @@
 // This fixes the delivery-side half of the "忽快忽慢/前進倒退" symptom;
 // isPositionUpdateTrustworthy() (services/stateMerge.js) fixes the data-side half.
 const { broadcastPlanes } = require('../socketEngine');
-const { masterStateMap, recentTrackBuffer, pendingPredictions, notifiedEmergencies, notifiedMilitary, notifiedSpecialLivery, getGlobalPlanesCache, setGlobalPlanesCache } = require('../state/appState');
+const { masterStateMap, recentTrackBuffer, pendingPredictions, notifiedEmergencies, notifiedMilitary, getGlobalPlanesCache, setGlobalPlanesCache } = require('../state/appState');
 const { predictBatch } = require('./trajectoryPredictor');
 const { getDistance } = require('../utils/planeGuards');
 const predictionLogStore = require('../db/predictionLogStore');
 const { notifyDiscord } = require('./discordNotifier');
 const { createStuckGuard } = require('../utils/stuckGuard');
-const SPECIAL_LIVERIES = require('../data/specialLiveries.json');
 
 const EMERGENCY_SQUAWK_LABELS = { '7500': '劫機 (Hijack)', '7600': '通訊失效 (Radio Failure)', '7700': '一般緊急 (General Emergency)' };
 
@@ -36,24 +35,21 @@ function _inTaiwanAlertBbox(lat, lng) {
            lng >= TAIWAN_ALERT_BBOX.lngMin && lng <= TAIWAN_ALERT_BBOX.lngMax;
 }
 
-// Shared by all three Discord alerts below — reuses the existing
+// Shared by the Discord alerts below — reuses the existing
 // /api/route/:icao24 resolution chain (adsbdb/VRS/local schedules, already
 // cross-checked against the aircraft's own ground position for plausibility)
 // via loopback HTTP rather than duplicating that logic here. Best-effort:
 // most planes won't have a resolved route yet, so a miss just omits the
 // line instead of blocking the alert.
-function _notifyLeftScope(icao24, p, type) {
+function _notifyLeftScope(icao24, p) {
     const callsign = (p.callsign && p.callsign !== 'N/A') ? p.callsign : icao24;
     const siteUrl = process.env.APP_URL || 'https://flyradar.spkuan.cc';
-    const cfg = type === 'military'
-        ? { icon: 'military', title: '軍機離開台灣周邊空域', webhook: 'DISCORD_MILITARY_WEBHOOK_URL' }
-        : { icon: 'livery', title: `彩繪機離開台灣周邊空域 — ${SPECIAL_LIVERIES[p.registration?.toUpperCase()] || ''}`, webhook: 'DISCORD_LIVERY_WEBHOOK_URL' };
     notifyDiscord({
-        icon: cfg.icon, color: 'gray',
-        title: cfg.title,
+        icon: 'military', color: 'gray',
+        title: '軍機離開台灣周邊空域',
         url: `${siteUrl}/?icao=${icao24}`,
         description: `呼號: **${callsign}**　ICAO24: ${icao24}\n最後位置: ${p.lat?.toFixed(4)}, ${p.lng?.toFixed(4)}`,
-    }, cfg.webhook);
+    }, 'DISCORD_MILITARY_WEBHOOK_URL');
 }
 
 async function _fetchRouteLine(icao24, callsign, onGround) {
@@ -142,14 +138,12 @@ async function _pruneAndBroadcastImpl() {
         if (staleSince < cutoff) {
             // Signal lost entirely while still flagged — that also counts as
             // "left", using its last known position/callsign before it's gone.
-            if (notifiedMilitary.has(id)) _notifyLeftScope(id, p, 'military');
-            if (notifiedSpecialLivery.has(id)) _notifyLeftScope(id, p, 'livery');
+            if (notifiedMilitary.has(id)) _notifyLeftScope(id, p);
             masterStateMap.delete(id);
             recentTrackBuffer.delete(id);
             pendingPredictions.delete(id);
             notifiedEmergencies.delete(id);
             notifiedMilitary.delete(id);
-            notifiedSpecialLivery.delete(id);
         }
     }
 
@@ -206,51 +200,8 @@ async function _pruneAndBroadcastImpl() {
                 }, 'DISCORD_MILITARY_WEBHOOK_URL');
             })();
         } else if (!inScope && notifiedMilitary.has(icao24)) {
-            _notifyLeftScope(icao24, p, 'military');
+            _notifyLeftScope(icao24, p);
             notifiedMilitary.delete(icao24);
-        }
-    }
-
-    // ── Special-livery aircraft alert (Discord, with photo) ─────────────────
-    // Matched by registration against data/specialLiveries.json (a small,
-    // manually-curated list — ADS-B itself carries no livery information).
-    // Scoped to the same Taiwan-vicinity bbox as the military alert — these
-    // aircraft fly internationally (Hello Kitty jet to Chicago, STARLUX
-    // A350s worldwide), so unscoped would notify wherever on Earth they
-    // happen to be, not just "arriving near Taiwan" which is what's useful.
-    // Edge-triggered like the other alerts. Photo comes from the existing
-    // /api/photos endpoint via loopback HTTP rather than duplicating its
-    // Planespotters-fetch logic here; fire-and-forget since it involves a
-    // network round trip and must never block the 2s broadcast tick.
-    for (const [icao24, p] of masterStateMap) {
-        const reg = p.registration && p.registration.toUpperCase();
-        const liveryName = reg && SPECIAL_LIVERIES[reg];
-        const inScope = liveryName && typeof p.lat === 'number' && typeof p.lng === 'number' && _inTaiwanAlertBbox(p.lat, p.lng);
-        if (inScope && !notifiedSpecialLivery.has(icao24)) {
-            notifiedSpecialLivery.add(icao24);
-            const callsign = (p.callsign && p.callsign !== 'N/A') ? p.callsign : icao24;
-            const siteUrl = process.env.APP_URL || 'https://flyradar.spkuan.cc';
-            const port = process.env.PORT || 3000;
-            (async () => {
-                let photoUrl = null;
-                try {
-                    const res = await fetch(`http://127.0.0.1:${port}/api/photos/${icao24}?reg=${reg}`, { signal: AbortSignal.timeout(8000) });
-                    const photos = await res.json();
-                    photoUrl = Array.isArray(photos) && photos[0]?.thumbnail_large?.src;
-                } catch (_) { /* no photo available — notify without one rather than dropping the alert */ }
-                const routeLine = await _fetchRouteLine(icao24, callsign, p.onGround);
-                notifyDiscord({
-                    icon: 'livery', color: 'green',
-                    title: `彩繪機出現 — ${liveryName}`,
-                    url: `${siteUrl}/?icao=${icao24}`,
-                    description: `呼號: **${callsign}**　登記號: ${reg}\n位置: ${p.lat?.toFixed(4)}, ${p.lng?.toFixed(4)}` +
-                        (routeLine ? `\n${routeLine}` : ''),
-                    image: photoUrl || undefined,
-                }, 'DISCORD_LIVERY_WEBHOOK_URL');
-            })();
-        } else if (!inScope && notifiedSpecialLivery.has(icao24)) {
-            _notifyLeftScope(icao24, p, 'livery');
-            notifiedSpecialLivery.delete(icao24);
         }
     }
 

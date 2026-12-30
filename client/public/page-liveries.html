@@ -79,7 +79,6 @@ footer{color:var(--soft);font-size:.9rem;padding:2rem 0 3rem;display:grid;gap:.4
 </div>
 <script>
 'use strict';
-const CITY={TPE:'台北桃園',TSA:'台北松山',KHH:'高雄',RMQ:'台中',TNN:'台南',HUN:'花蓮',TTT:'台東',MZG:'澎湖',KNH:'金門',MFK:'馬祖北竿',LZN:'馬祖南竿',HKG:'香港',MFM:'澳門',NRT:'東京成田',HND:'東京羽田',KIX:'大阪關西',ITM:'大阪伊丹',UKB:'神戶',NGO:'名古屋',FUK:'福岡',CTS:'札幌新千歲',OKA:'沖繩那霸',KMJ:'熊本',KOJ:'鹿兒島',KMI:'宮崎',NGS:'長崎',OIT:'大分',HIJ:'廣島',OKJ:'岡山',TAK:'高松',MYJ:'松山',KCZ:'高知',TKS:'德島',SDJ:'仙台',HKD:'函館',AKJ:'旭川',KUH:'釧路',OBO:'帶廣',MMB:'女滿別',AOJ:'青森',AXT:'秋田',KMQ:'小松',KIJ:'新潟',IBR:'茨城',ISG:'石垣',MMY:'宮古',HNL:'檀香山',LAX:'洛杉磯',SFO:'舊金山',SEA:'西雅圖',ONT:'安大略',JFK:'紐約甘迺迪',ORD:'芝加哥',IAH:'休士頓',DFW:'達拉斯',YVR:'溫哥華',YYZ:'多倫多',LHR:'倫敦希斯洛',CDG:'巴黎',FRA:'法蘭克福',MUC:'慕尼黑',VIE:'維也納',AMS:'阿姆斯特丹',ICN:'首爾仁川',GMP:'首爾金浦',PUS:'釜山',CJU:'濟州',PEK:'北京首都',PKX:'北京大興',PVG:'上海浦東',SHA:'上海虹橋',CAN:'廣州',SZX:'深圳',XMN:'廈門',HGH:'杭州',CTU:'成都',BKK:'曼谷',DMK:'曼谷廊曼',CNX:'清邁',SIN:'新加坡',KUL:'吉隆坡',PEN:'檳城',CGK:'雅加達',DPS:'峇里島',MNL:'馬尼拉',CEB:'宿霧',SGN:'胡志明市',HAN:'河內',DAD:'峴港',PNH:'金邊',SYD:'雪梨',MEL:'墨爾本',BNE:'布里斯本',DEL:'德里'};
 const FILTERS=[['all','全部',()=>true],['TW','台灣',a=>a.region==='TW'],['HK','香港、澳門',a=>a.region==='HK'],['JP','日本',a=>a.region==='JP'],['soon','可能來台灣',a=>a.toTaiwan],['flying','飛行中',a=>a.status==='flying']];
 const STATUS={flying:'飛行中',ground:'在地面',silent:'沒有訊號',unknown:'資料中斷'};
 const $=id=>document.getElementById(id);
@@ -90,7 +89,7 @@ const photos=new Map(); // icao24 -> Promise<{src,link,by}|null>
 function el(tag,cls,...kids){const n=document.createElement(tag);if(cls)n.className=cls;n.append(...kids.filter(k=>k!=null));return n}
 const safeUrl=u=>/^https:\/\//.test(u||'')?u:null;
 const code=a=>a?(a.iata||a.icao):'—';
-const city=a=>a?(CITY[a.iata]||a.name||code(a)):'未知';
+const city=a=>a?(a.city||a.name||code(a)):'未知';
 const clock=t=>{const d=new Date(t),day=d.toLocaleDateString('zh-TW',{month:'numeric',day:'numeric'}),hm=d.toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit',hour12:false});return d.toDateString()===new Date().toDateString()?`今天 ${hm}`:`${day} ${hm}`};
 function ago(t){const m=Math.max(0,Math.round((Date.now()-t)/60000));return m<1?'剛剛':m<60?`${m} 分鐘前`:m<1440?`${Math.round(m/60)} 小時前`:`${Math.round(m/1440)} 天前`}
 function km(a,b){const r=Math.PI/180,h=Math.sin((b.lat-a.lat)*r/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin((b.lng-a.lng)*r/2)**2;return 12742*Math.asin(Math.sqrt(h))}
