@@ -45,16 +45,10 @@ function checkShape(proposal) {
     }
 }
 
-// "皮卡丘彩繪機" and "皮卡丘噴射機" are one livery; wording varies between runs.
-const COMMON_WORDS = new RegExp(`${Object.values(AIRLINES).map(([name]) => name).join('|')}|航空|聯盟|[AB]\\d{3}(neo)?|20\\d\\d|彩繪機?|噴射機?|飛機|特別|塗裝|紀念|[週周]年|聯名|主題|限定|版|號|機|JET`, 'gi');
-function sameLivery(a, b) {
-    const [x, y] = [a, b].map(s => s.replace(COMMON_WORDS, ' '));
-    return a === b || [...x].some((_, i) => /^\S{2}$/.test(x.slice(i, i + 2)) && y.includes(x.slice(i, i + 2)));
-}
-
 /**
  * Nothing a model says is taken on its word: a change goes live only when a second run,
- * days later, reports it again, and code, type and airline come from the registry.
+ * days later, reports the same aircraft again, and code, type and airline come from the registry.
+ * The livery name cannot be checked, so the page labels these entries as unconfirmed.
  * An aircraft is never removed, only marked: a wrong "ended" must not hide a plane.
  * lookup(reg) -> { icao24, type, operator } | null
  */
@@ -67,8 +61,7 @@ async function applyProposal({ seed, changes, proposal, lookup, now = Date.now()
     const hexes = new Set([...known.values()].map(a => a.icao24));
 
     function confirmed(key, item) {
-        const before = next.waiting[key];
-        const firstAt = before && sameLivery(before.livery, item.livery) ? before.firstAt : now;
+        const firstAt = next.waiting[key]?.firstAt ?? now;
         if (now - firstAt >= CONFIRM_MS) { delete next.waiting[key]; return true; }
         next.waiting[key] = { firstAt, lastAt: now, livery: item.livery, source: item.source };
         return false;

@@ -48,13 +48,6 @@ test('text from the model is cleaned and cut', async () => {
     expect(changes.waiting['+B-10002'].livery).toMatch(/^img長{27}$/);
 });
 
-test('two reports naming different liveries do not confirm each other', async () => {
-    const first = await run(add('B-10002', '海洋熊貓'));
-    const other = await run(add('B-10002', '復古塗裝'), { changes: first.changes, now: T0 + 3 * DAY });
-    expect(other.changes.added).toHaveLength(0);
-    expect((await run(add('B-10002', '復古紀念機'), { changes: other.changes, now: T0 + 6 * DAY })).changes.added).toHaveLength(1);
-});
-
 test('an aircraft marked as repainted can get its new livery, in one row', async () => {
     planes['B-10001'] = { icao24: 'aaaaa1', type: 'A333', operator: 'CAL' };
     const marked = { ...emptyChanges(), ended: { 'B-10001': { at: T0 } } };
@@ -65,22 +58,14 @@ test('an aircraft marked as repainted can get its new livery, in one row', async
     delete planes['B-10001'];
 });
 
-test('words every livery name shares do not make two liveries the same', async () => {
-    const first = await run(add('B-10002', '海洋彩繪機'));
-    expect((await run(add('B-10002', '復古彩繪機'), { changes: first.changes, now: T0 + 3 * DAY })).changes.added).toHaveLength(0);
-    expect((await run(add('B-10002', '海洋噴射機'), { changes: first.changes, now: T0 + 3 * DAY })).changes.added).toHaveLength(1);
-});
-
 test('a source that is not an https address is not kept', async () => {
     const p = add('B-10002');
     p.TW.added[0].source = 'some private text';
     expect((await run(p)).changes.waiting['+B-10002'].source).toBe('');
 });
 
-test.each([
-    ['中華航空 皮卡丘', '中華航空 藍鯨'], ['天合聯盟', '星空聯盟'], ['A350 海洋', 'A350 復古'], ['2025 海洋', '2026 復古'],
-])('%s does not confirm %s', async (a, b) => {
-    const first = await run(add('B-10002', a));
-    expect((await run(add('B-10002', b), { changes: first.changes, now: T0 + 3 * DAY })).changes.added).toHaveLength(0);
-    expect((await run(add('B-10002', a), { changes: first.changes, now: T0 + 3 * DAY })).changes.added).toHaveLength(1);
+test('the same aircraft under another wording counts as the second report', async () => {
+    const first = await run(add('B-10002', '海洋糖果機'));
+    const { changes } = await run(add('B-10002', '海洋彩繪機（糖果機）'), { changes: first.changes, now: T0 + 3 * DAY });
+    expect(changes.added).toEqual([expect.objectContaining({ reg: 'B-10002', livery: '海洋彩繪機（糖果機）', addedAt: T0 + 3 * DAY })]);
 });
