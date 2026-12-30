@@ -27,7 +27,7 @@ const { createStuckGuard } = require('../utils/stuckGuard');
 const { upstreamUserAgent } = require('../utils/userAgent');
 const { QUERY_CIRCLES, QUERY_RADIUS_NM, inCoverage } = require('./coverageArea');
 
-function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackgroundResolution, regionRequestGapMs = 1100 }) {
+function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackgroundResolution, regionRequestGapMs = 1100, afterRegion = async () => {} }) {
 
     // ── Tier 1: Regional Baseline (Taiwan + Japan) ─────────────────────────────
     // Primary: adsb.fi v3, one query per coverage circle (15s interval — see
@@ -211,6 +211,7 @@ function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackground
             logger.info('SYNC', `✅ Regional baseline: ${states.length} planes | source: ${source} | ${Math.round(performance.now()-t0)}ms`);
 
             await enrichAndIngest();
+            await afterRegion(performance.now() - t0); // shares adsb.fi's 1 req/s, so it runs inside the round
 
         } catch (e) {
             logger.error('SYNC', `Global baseline error: ${e.message}`);

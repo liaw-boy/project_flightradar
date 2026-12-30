@@ -145,3 +145,5 @@ backend/data/circuit-breaker-state.json.*.tmp
 
 # unit-test scratch data (jest.setup.js)
 backend/.jest-tmp/
+backend/data/livery-state.json
+backend/data/livery-state.json.*.tmp

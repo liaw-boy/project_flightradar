@@ -131,3 +131,24 @@ describe('fetchGlobalBaseline total-outage alert', () => {
         expect([...masterStateMap.keys()].sort()).toEqual(['aaa001', 'aaa002']);
     });
 });
+
+test('afterRegion runs once after a good round, with the time spent, and not after a dark one', async () => {
+    for (const k of Object.keys(sourceHealth)) delete sourceHealth[k];
+    const originalFetch = global.fetch;
+    const afterRegion = jest.fn().mockResolvedValue(undefined);
+    const { fetchGlobalBaseline } = createPollers({
+        normalizeAcRecord: p => p, ingestTrackPoints: jest.fn().mockResolvedValue(undefined),
+        triggerBackgroundResolution: () => {}, regionRequestGapMs: 0, afterRegion,
+    });
+    try {
+        global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ now: Date.now(), ac: [{ icao24: 'abc123', lat: 24, lng: 121 }] }) });
+        await fetchGlobalBaseline();
+        expect(afterRegion).toHaveBeenCalledTimes(1);
+        expect(afterRegion.mock.calls[0][0]).toBeGreaterThanOrEqual(0);
+        global.fetch = jest.fn().mockRejectedValue(new Error('fetch failed'));
+        await fetchGlobalBaseline();
+        expect(afterRegion).toHaveBeenCalledTimes(1);
+    } finally {
+        global.fetch = originalFetch;
+    }
+});
