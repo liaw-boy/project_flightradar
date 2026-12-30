@@ -16,7 +16,7 @@ const AIRPORTS = {
 };
 const ROUTES = { TST100: ['RCSS', 'RCKH'], TST452: ['VHHH', 'RCKH'], TST431: ['RCKH', 'VHHH'] };
 
-let dir, db, clock, replies, calls;
+let dir, db, clock, replies, calls, alerts;
 let list;
 beforeEach(() => {
     list = [{ reg: 'X-TEST', icao24: HEX, type: 'B77W', airline: 'Test', livery: 'Test', region: 'HK' }];
@@ -27,6 +27,7 @@ beforeEach(() => {
     clock = { t: T0 };
     replies = { ac: [], ok: true };
     calls = [];
+    alerts = [];
 });
 afterEach(() => { db.close(); fs.rmSync(dir, { recursive: true }); });
 
@@ -37,6 +38,7 @@ function tracker() {
     return createLiveryTracker({
         db, now: () => clock.t, stateFile: path.join(dir, 'state.json'),
         readList: () => ({ list, listUpdatedAt: null }),
+        onInbound: async (a, eta) => { alerts.push({ callsign: a.flight.callsign, eta, saved: savedMark(a.icao24) }); if (a.livery === 'Broken') throw new Error('no'); },
         vrs: { lookupAirport: c => AIRPORTS[c] || null, lookup: c => ROUTES[c] ? { from: ROUTES[c][0], to: ROUTES[c][1] } : null },
         fetchImpl: async url => {
             calls.push(url);
@@ -46,6 +48,10 @@ function tracker() {
             return { ok: replies.ok, status: replies.ok ? 200 : 429, json: async () => ({ now: clock.t, ac: replies.ac }) };
         },
     });
+}
+// What a restart at the moment of sending would find.
+function savedMark(icao24) {
+    try { return JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'))[icao24].notified.callsign; } catch { return null; }
 }
 const heard = (flight, extra = {}) => ({ hex: HEX, flight, lat: 22.4, lon: 116, alt_baro: 30000, seen_pos: 1, ...extra });
 async function round(t) { await t.poll({ gapMs: 0 }); await new Promise(r => setTimeout(r, 15)); return t.snapshot().aircraft[0]; }
@@ -260,6 +266,77 @@ test('only a flight missing from the local route table is asked upstream, once',
     clock.t += 60_000; replies.ac = [heard('TST888')]; await round(t);
     clock.t += 60_000; await round(t);
     expect(calls.filter(u => /adsbdb/.test(u))).toHaveLength(2); // the 404 is remembered
+});
+
+test('inbound alert: once per flight, through a blank callsign, a restart and more than 12 hours', async () => {
+    replies.ac = [heard('TST452')];
+    let t = tracker();
+    await round(t);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].saved).toBe('TST452');
+    expect((alerts[0].eta - T0) / 60_000).toBeCloseTo(66, 0); // 443 km at 800 km/h, and as long again (at most 35 min)
+    clock.t += 5 * 60_000;
+    replies.ac = [heard('')];
+    expect((await round(t)).toTaiwan).toBe('now');
+    for (let i = 1; i <= 15; i++) {
+        clock.t += H;
+        replies.ac = [heard(i % 5 === 0 ? '' : 'TST452')];
+        if (i === 7) t = tracker();
+        await round(t);
+    }
+    expect(alerts).toHaveLength(1);
+});
+
+test('inbound alert: the same flight number on a later day is announced again', async () => {
+    replies.ac = [heard('TST452')];
+    const t = tracker();
+    await round(t);
+    clock.t += 24 * H;
+    await round(t);
+    expect(alerts).toHaveLength(2);
+});
+
+test('inbound alert: a route found late still counts; domestic, outbound and "next" do not', async () => {
+    replies.ac = [heard('TST888')];
+    const t = tracker();
+    await round(t);
+    expect(alerts).toHaveLength(0);
+    ROUTES.TST888 = ['VHHH', 'RCKH'];
+    clock.t += 60_000;
+    await round(t);
+    delete ROUTES.TST888;
+    expect(alerts.map(a => a.callsign)).toEqual(['TST888']);
+    for (const ac of [heard('TST100'), heard('TST431'), heard('TST452', { lat: 22.3, lon: 113.9, alt_baro: 'ground' })]) {
+        clock.t += 60_000;
+        replies.ac = [ac];
+        await round(t);
+    }
+    expect(alerts).toHaveLength(1);
+});
+
+test('inbound alert: one that fails neither stops the others nor escapes', async () => {
+    const escaped = jest.fn();
+    process.on('unhandledRejection', escaped);
+    list = [{ ...list[0], livery: 'Broken' }, { ...list[0], reg: 'X-TWO', icao24: 'abc124' }];
+    replies.ac = [heard('TST452'), heard('TST452', { hex: 'abc124' })];
+    await round(tracker());
+    process.off('unhandledRejection', escaped);
+    expect(alerts).toHaveLength(2);
+    expect(escaped).not.toHaveBeenCalled();
+});
+
+test('inbound alert: a feed flipping between two flights cannot flood the channel', async () => {
+    ROUTES.TST453 = ['VHHH', 'RCKH'];
+    const t = tracker();
+    for (let i = 0; i < 90; i++) {
+        replies.ac = [heard(i % 2 ? 'TST453' : 'TST452')];
+        await t.poll({ gapMs: 0 });
+        await new Promise(r => setImmediate(r));
+        clock.t += 60_000;
+    }
+    await new Promise(r => setTimeout(r, 15));
+    delete ROUTES.TST453;
+    expect(alerts).toHaveLength(1);
 });
 
 test('one request a minute; a refusal opens the breaker instead of retrying', async () => {

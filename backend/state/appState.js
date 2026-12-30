@@ -23,7 +23,6 @@ const recentTrackBuffer = new Map(); // [Trajectory Predictor] icao24 -> last N 
 const pendingPredictions = new Map(); // [Prediction Log] icao24 -> { lat, lng, altitude, baselinePosUpdatedAt } — last not-yet-validated prediction
 const notifiedEmergencies = new Set(); // [Discord Alert] icao24s already notified for their CURRENT emergency squawk — cleared when it clears
 const notifiedMilitary = new Set(); // [Discord Alert] icao24s already notified as military for their CURRENT sighting — cleared when they leave masterStateMap
-const notifiedSpecialLivery = new Set(); // [Discord Alert] icao24s already notified as special-livery for their CURRENT sighting — cleared when they leave masterStateMap
 const ingestionStats = { totalPoints: 0, totalBatches: 0, sessionsCreated: 0, sessionsClosed: 0, lastBatchSize: 0, lastBatchMs: 0 };
 
 let _globalPlanesCache = { states: [], time: 0 };
@@ -42,7 +41,6 @@ module.exports = {
     pendingPredictions,
     notifiedEmergencies,
     notifiedMilitary,
-    notifiedSpecialLivery,
     ingestionStats,
     getGlobalPlanesCache,
     setGlobalPlanesCache,

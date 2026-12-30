@@ -14,6 +14,7 @@ const { normalizeAcRecord } = require('./planeSources');
 const { lookupExternalRoute, createMissCache } = require('./externalRoute');
 const { upstreamUserAgent } = require('../utils/userAgent');
 const { inCoverage } = require('./coverageArea');
+const AIRPORT_NAMES = require('../data/airportNames.json');
 const { emptyChanges, mergeList, readChanges, readSeed } = require('./liveryList');
 
 const HOUR = 60 * 60_000;
@@ -23,6 +24,8 @@ const SAME_FLIGHT_GAP_MS = 12 * HOUR; // same callsign again within this = one f
 const SESSION_TIMEOUT_MS = 20 * 60_000; // server.js session reaper
 const LIST_RELOAD_MS = 10 * 60_000;
 const MAX_ROUND_MS = 9_500;          // 9.5 + 1.1 gap + 3 timeout leaves 1.1 s before the next 15 s round
+// Landing came a median 37 min after distance/800 km/h (7 arrivals, 2026-12-30).
+const APPROACH_MS = 35 * 60_000;
 const MAX_TURN_MS = 30 * HOUR;
 const ROTATION_REFRESH_MS = 6 * HOUR;
 const ROUTE_TTL_MS = 24 * HOUR;
@@ -123,6 +126,7 @@ function createLiveryTracker({
     db, vrs,
     readList = readLiveryList,
     stateFile = process.env.LIVERY_STATE_PATH || path.join(__dirname, '..', 'data', 'livery-state.json'),
+    onInbound = () => {}, // (aircraft, estimated arrival ms or null), once per flight coming to Taiwan
     now = () => Date.now(), fetchImpl = (...a) => fetch(...a),
 }) {
     let planes = [], listUpdatedAt = null, listReadAt = -Infinity;
@@ -165,7 +169,7 @@ function createLiveryTracker({
         const hasPos = typeof p.lat === 'number' && typeof p.lng === 'number'
             && (p.posTime == null || now() - p.posTime * 1000 < LIVE_MS);
         seen.set(p.icao24, {
-            callsign, startedAt: sameFlight ? old.startedAt : now(), seenAt: now(),
+            callsign, startedAt: sameFlight ? old.startedAt : now(), seenAt: now(), notified: old?.notified,
             // The last good fix is kept for this flight: reception usually fades position first.
             ...(hasPos ? { lat: p.lat, lng: p.lng, posAt: now() }
                 : sameFlight ? { lat: old.lat, lng: old.lng, posAt: old.posAt } : { lat: null, lng: null, posAt: null }),
@@ -178,7 +182,7 @@ function createLiveryTracker({
     function saveState() {
         // Same as circuitBreaker.js: unique name + 'wx' never follows a planted symlink.
         const tmp = `${stateFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-        fs.promises.writeFile(tmp, JSON.stringify(Object.fromEntries(seen)), { flag: 'wx', mode: 0o600 })
+        return fs.promises.writeFile(tmp, JSON.stringify(Object.fromEntries(seen)), { flag: 'wx', mode: 0o600 })
             .then(() => fs.promises.rename(tmp, stateFile))
             .catch(e => {
                 logger.warn('LIVERY', `failed to save state: ${e.message}`);
@@ -210,8 +214,36 @@ function createLiveryTracker({
             cbTrip(BREAKER_KEY, e.message);
             logger.warn('LIVERY', `poll failed: ${e.message}`);
         }
-        saveState();
-        resolveRoutes(); // in the background: must not hold up the next regional round
+        finishRound(); // in the background: must not hold up the next regional round
+    }
+
+    async function finishRound() {
+        await resolveRoutes();
+        let due = [];
+        try { due = markInbound(); } catch (e) { logger.warn('LIVERY', `inbound check failed: ${e.message}`); }
+        await saveState(); // before sending: a restart must not repeat a message
+        for (const [a, eta] of due) {
+            try { await onInbound(a, eta); } catch (e) { logger.warn('LIVERY', `inbound alert failed: ${e.message}`); }
+        }
+    }
+
+    function markInbound() {
+        const due = [];
+        for (const plane of planes) {
+            const a = describe(plane);
+            if (a.toTaiwan !== 'now') continue;
+            const live = seen.get(a.icao24);
+            const old = live.notified;
+            // 'at' follows the flight while it is inbound, so one longer than the gap is still one flight.
+            live.notified = { callsign: a.flight.callsign, at: now() };
+            // Another callsign within the hour is a glitch or a hostile feed, not another flight.
+            if (old && now() - old.at < (old.callsign === a.flight.callsign ? SAME_FLIGHT_GAP_MS : HOUR)) continue;
+            const { arr } = a.flight;
+            const left = a.position && arr.lat != null ? flightMs(a.position, arr) : null;
+            // First heard close in, part of the approach is already behind it.
+            due.push([a, left == null ? null : a.position.at + left + Math.min(left, APPROACH_MS)]);
+        }
+        return due;
     }
 
     function recordedFlight(icao24) {
@@ -253,7 +285,7 @@ function createLiveryTracker({
 
     const airport = code => {
         const a = vrs.lookupAirport(code === 'VHHX' ? 'VHHH' : code); // adsbdb still files Hong Kong under Kai Tak's code
-        return a ? { icao: a.icao, iata: a.iata, name: a.name, country: a.country_iso, lat: a.lat, lng: a.lng }
+        return a ? { icao: a.icao, iata: a.iata, name: a.name, city: AIRPORT_NAMES[a.iata], country: a.country_iso, lat: a.lat, lng: a.lng }
             : { icao: code, iata: code, name: code, country: null, lat: null, lng: null };
     };
 
