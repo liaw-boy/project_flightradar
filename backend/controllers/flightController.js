@@ -1,4 +1,5 @@
 const Aircraft = require('../db/aircraftStore');
+const { liveMetadata } = require('../services/liveMetadata');
 const Route = require('../db/routeStore');
 const MictronicsDb = require('../db/mictronicsDb');
 const VrsDb = require('../db/vrsDb');
@@ -100,7 +101,6 @@ function makeRateLimitedLogger(maxPerWindow = 3, windowMs = 60000) {
         if (count <= maxPerWindow) logger.warn(tag, msg);
     };
 }
-const logAdsbFiFail = makeRateLimitedLogger(3);
 const logHexDbFail  = makeRateLimitedLogger(3);
 
 // FAA registry "operator" names frequently belong to owner-trusts, banks,
@@ -383,22 +383,14 @@ exports.getCompleteDetailsInternal = async (hex, callsign) => {
             // [v13.6] Enrichment Logic: Accumulate data from multiple layers
             let info = resolvedMetadata || { type: 'Unknown', registration: 'Unknown', manufacturer: 'Unknown', airline: 'Unknown' };
 
-            // Layer 1: ADSB-Fi (Primary Live Data)
-            try {
-                const adsbData = await fetchAdsbFiMetadata(hex);
-                if (adsbData) {
-                    logger.debug('FUSION', `L1 ADSB-Fi enriched: ${hex}`);
-                    // Merge: adsbData overwrites placeholders, but preserves existing richness
-                    info = {
-                        ...info,
-                        ...adsbData,
-                        type: adsbData.type || info.type,
-                        registration: adsbData.registration || info.registration,
-                        airline: adsbData.airline || info.airline
-                    };
-                }
-            } catch (e) {
-                logAdsbFiFail('FUSION', `ADSB-Fi failed for ${hex}: ${e.message}`);
+            // Layer 1: what the live feed already told us
+            const live = liveMetadata(hex);
+            if (live) {
+                info = {
+                    ...info,
+                    type: live.typecode || info.type,
+                    registration: live.registration || info.registration,
+                };
             }
 
             // Layer 2: HexDB (Fallback)
@@ -438,6 +430,9 @@ exports.getCompleteDetailsInternal = async (hex, callsign) => {
                     };
                 }
             }
+
+            // The feed names the owner, often a bank, so it is the last choice.
+            if ((!info.airline || info.airline === 'Unknown') && isLikelyAirlineName(live?.operator)) info.airline = live.operator;
 
             // Layer 4: Tactical Unknown Check
             if ((!info.type || info.type === 'Unknown') && !dbAircraft) {
@@ -798,32 +793,3 @@ exports.getCompleteDetailsInternal = async (hex, callsign) => {
     }
 };
 
-// ==========================================
-// [v12.0] ADSB-Fi Open Data Fetcher
-// ==========================================
-async function fetchAdsbFiMetadata(hex) {
-    try {
-        const url = `https://opendata.adsb.fi/api/v2/hex/${hex}`;
-        const response = await fetch(url, { signal: AbortSignal.timeout(4000) });
-        if (!response.ok) return null;
-        const data = await response.json();
-        
-        // [v13.6 Resilience] Exhaustive check for field variations (f vs flight, t vs type, r vs registration)
-        const a = data.aircraft ? (data.aircraft[0] || null) : data;
-        if (a && (a.t || a.type || a.r || a.registration || a.f || a.flight || a.hex)) {
-            return {
-                // a.type is the ADS-B signal-source label (adsb_icao, tisb_other,
-                // mlat, ...), not an aircraft type — only a.t is ever a real one.
-                type: a.t || null,
-                registration: a.r || a.registration || null,
-                manufacturer: a.manufacturer || null,
-                airline: a.ownOp || a.operator || null,
-                flight: (a.f || a.flight || '').trim() || null,
-                description: a.desc || null
-            };
-        }
-    } catch (e) {
-        logAdsbFiFail('ADSBFI', `Fetch failed for ${hex}: ${e.message}`);
-    }
-    return null;
-}
