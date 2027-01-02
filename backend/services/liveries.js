@@ -151,6 +151,7 @@ function createLiveryTracker({
     let rotations = new Map();
     let rotationsAt = -Infinity;
     let lastPollAt = -Infinity;
+    let finishing = Promise.resolve();
     let lastOkAt = null;
     let resolving = false;
 
@@ -214,7 +215,7 @@ function createLiveryTracker({
             cbTrip(BREAKER_KEY, e.message);
             logger.warn('LIVERY', `poll failed: ${e.message}`);
         }
-        finishRound(); // in the background: must not hold up the next regional round
+        finishing = finishRound(); // in the background: must not hold up the next regional round
     }
 
     async function finishRound() {
@@ -360,7 +361,7 @@ function createLiveryTracker({
         return cached;
     }
 
-    return { poll, snapshot };
+    return { poll, snapshot, finished: () => finishing };
 }
 
 module.exports = { createLiveryTracker, buildRotations, predictNext, checkContinuity, readLiveryList };

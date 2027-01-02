@@ -422,7 +422,7 @@ app.get('/api/flight-details/:hex/:callsign', async (req, res) => {
     // this file) — safe to call here. Without this check, an attacker could
     // hit this route with unlimited distinct hex/callsign pairs to defeat
     // the cache (keyed by hex) and burn the paid AeroDataBox quota + hammer
-    // hexdb.io/planespotters.net on every single request.
+    // planespotters.net on every single request.
     if (!isValidIcao24(hex)) return res.status(400).json({ error: 'Invalid ICAO24 format' });
     if (!/^[A-Z0-9]{2,8}$/.test(callsign)) return res.status(400).json({ error: 'Invalid callsign format' });
     const cacheKey = `details_${hex}`;
@@ -451,26 +451,21 @@ app.get('/api/flight-details/:hex/:callsign', async (req, res) => {
             signal: AbortSignal.timeout(4000)
         }).then(r => r.ok ? r.json() : null).catch(() => null),
 
-        // c. [Static Metadata] HexDB
-        fetch(`https://hexdb.io/api/v1/aircraft/${encodeURIComponent(hex)}`, { signal: AbortSignal.timeout(3000) })
-            .then(r => r.ok ? r.json() : null).catch(() => null),
-
-        // d. [Photos] Planespotters
+        // c. [Photos] Planespotters
         fetch(`https://api.planespotters.net/pub/photos/hex/${encodeURIComponent(hex)}`, {
             headers: { 'User-Agent': upstreamUserAgent('AEROSTRAT/5.0') },
             signal: AbortSignal.timeout(4000)
         }).then(r => r.ok ? r.json() : null).catch(() => null),
 
-        // e. [Internal Cache] Local Aircraft store metadata (Phase 7 Correction Priority)
+        // d. [Internal Cache] Local Aircraft store metadata (Phase 7 Correction Priority)
         Aircraft.findOne({ icao24: hex }) .catch(() => null)
     ]);
 
     // 3. Data Normalization (MergedFlightData)
-    const [osRes, routeRes, hexRes, photoRes, localRes] = results.map(r => r.status === 'fulfilled' ? r.value : null);
+    const [osRes, routeRes, photoRes, localRes] = results.map(r => r.status === 'fulfilled' ? r.value : null);
 
     const osState = osRes?.states?.[0] || {};
     const routeInfo = routeRes?.[0] || {};
-    const aircraftInfo = hexRes || {};
     const photoData = photoRes?.photos?.[0] || {};
     const localInfo = localRes || {};
 
@@ -505,11 +500,10 @@ app.get('/api/flight-details/:hex/:callsign', async (req, res) => {
             }
         },
         aircraft: {
-            // Priority: Local Cache > HexDB
-            model: localInfo.model || aircraftInfo.typeName || aircraftInfo.type || 'Unknown Model',
-            registration: localInfo.registration || aircraftInfo.registration || 'N/A',
-            airline: localInfo.operator || aircraftInfo.operator || 'Unknown Airline',
-            typecode: localInfo.typecode || aircraftInfo.icaotype || 'Unknown'
+            model: localInfo.model || 'Unknown Model',
+            registration: localInfo.registration || osState.registration || 'N/A',
+            airline: localInfo.operator || 'Unknown Airline',
+            typecode: localInfo.typecode || osState.typecode || 'Unknown'
         },
         photo: {
             url: photoData.thumbnail_large?.src || photoData.thumbnail?.src || null,
@@ -1145,6 +1139,7 @@ app.get('/api/liveries', (req, res) => {
 });
 
 const { createPollers } = require('./services/pollers');
+const { liveMetadata } = require('./services/liveMetadata');
 const { fetchGlobalBaseline, enrichAndIngest } = createPollers({
     normalizeAcRecord, ingestTrackPoints, triggerBackgroundResolution,
     afterRegion: roundMs => liveries.poll({ roundMs }),
@@ -1177,7 +1172,7 @@ if (!BACKGROUND_JOBS_ENABLED) {
 // before: one more reversible step (10s->15s) rather than jumping straight
 // to a heavier cut with no data to justify it. Re-observe again from here.
 if (BACKGROUND_JOBS_ENABLED) {
-    setInterval(fetchGlobalBaseline,    15_000);   // Taiwan + Japan via adsb.fi v3; adsb.lol capped fallback (pollers.js)
+    setInterval(fetchGlobalBaseline,    15_000);   // Taiwan + Japan via adsb.fi v3; adsb.lol fills missed regions (pollers.js)
     // [2026-10-19] The viewport-overlay and military/LADD tiers were removed:
     // airplanes.live has no free API, and a second adsb.fi poller would break
     // its 1 req/s limit (the regional baseline already covers the area).
@@ -1380,7 +1375,7 @@ app.get('/api/flight/complete-details/:hex/:callsign', (req, res, next) => {
     // This is the one fusion route that used to skip the same isValidIcao24()
     // check every sibling route applies (see lines 523/1339/1398 above) —
     // hex/callsign flow unencoded into template-literal URLs sent to several
-    // third-party hosts (adsbdb/hexdb/adsb.fi/planespotters/aerodatabox) and
+    // third-party hosts (adsbdb/adsb.fi/planespotters/aerodatabox) and
     // key an unbounded in-memory cache (db/aircraftStore.js, db/routeStore.js).
     if (!isValidIcao24(req.params.hex)) return res.status(400).json({ error: 'Invalid ICAO24 format' });
     if (!/^[A-Za-z0-9]{1,10}$/.test(req.params.callsign)) return res.status(400).json({ error: 'Invalid callsign format' });
@@ -2011,6 +2006,7 @@ app.get('/api/airline/:callsign', (req, res) => {
 // ==========================================
 app.get('/api/aircraft/:icao24', async (req, res) => {
     const icao24 = req.params.icao24.toLowerCase();
+    if (!isValidIcao24(icao24)) return res.status(400).json({ error: 'Invalid ICAO24 format' });
 
     try {
         // [DB CACHE] 1. 優先從 RouteStore 讀取
@@ -2041,29 +2037,14 @@ app.get('/api/aircraft/:icao24', async (req, res) => {
 
         logger.debug('FUSION', `Resolving metadata for ${icao24}`);
 
-        // --- Tier 2: adsb.fi (Fast, Open Data, Good for Typecode/Registration) ---
-        let fusionData = null;
-        try {
-            const fiRes = await fetch(`https://opendata.adsb.fi/api/v2/hex/${icao24}`, { signal: AbortSignal.timeout(3000) });
-            if (fiRes.ok) {
-                const fiData = await fiRes.json();
-                if (fiData.ac && fiData.ac.length > 0) {
-                    const ac = fiData.ac[0];
-                    logger.debug('FUSION', `adsb.fi resolved ${icao24}: reg=${ac.r} type=${ac.t}`);
-                    fusionData = {
-                        registration: ac.r || '',
-                        typecode: ac.t || '',
-                        model: ac.type || '',
-                        operatorCallsign: ac.flight || '',
-                        source: 'adsb.fi'
-                    };
-                }
-            }
-        } catch (e) { logger.debug('FUSION', `adsb.fi failed for ${icao24}: ${e.message}`); }
-        // [2026-09] Tier 3 (OpenSky Network) removed — its metadata endpoint
-        // is dead (returns 410 Gone). No replacement tier: if adsb.fi didn't
-        // have a typecode, fusionData stays as-is and falls through to
-        // whatever "Finalize & Save" below does with partial/null data.
+        const live = liveMetadata(icao24);
+        const fusionData = live && {
+            // Only what the feed has: an empty field would wipe a stored value.
+            ...(live.registration && { registration: live.registration }),
+            ...(live.typecode && { typecode: live.typecode }),
+            ...(live.callsign && { operatorCallsign: live.callsign }),
+            source: 'adsb.fi',
+        };
 
         // --- Finalize & Save ---
         if (fusionData) {
@@ -2081,7 +2062,10 @@ app.get('/api/aircraft/:icao24', async (req, res) => {
             });
         }
 
-        // Both failed, mark as noData but keep registry info if available
+        // Not on the map right now: an older answer beats none, and must not be marked noData.
+        if (hasTypecode) return res.json({ ...aircraft, typecode: aircraft.typecode || aircraft.type_code, age: registry?.age || null, source: 'cache' });
+
+        // Nothing known: mark as noData but keep registry info if available
         await Aircraft.findOneAndUpdate({ icao24 }, { icao24, noData: true, lastUpdated: new Date() }, { upsert: true });
         return res.json({ 
             icao24, 
