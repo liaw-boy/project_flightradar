@@ -566,3 +566,31 @@
         top: 68px;
     }
 }
+
+.altitude-legend {
+    position: absolute;
+    bottom: 28px;
+    left: calc(50% + var(--sidebar-w) / 2); /* selecting opens the sidebar */
+    z-index: 1000;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px 12px 6px;
+    transform: translateX(-50%);
+    border: 1px solid rgba(31, 78, 107, 0.18);
+    border-radius: 6px;
+    background: #fbfaf6;
+    color: #26343d;
+    font-size: 11px;
+    line-height: 1;
+    white-space: nowrap;
+    pointer-events: none;
+}
+.altitude-legend ol { display: flex; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.altitude-legend li { width: 22px; }
+.altitude-legend i { display: block; height: 10px; }
+.altitude-legend b { display: block; margin-top: 4px; font-weight: 500; }
+@media (max-width: 768px) { /* the flight sheet covers the bottom */
+    .altitude-legend { top: calc(var(--topbar-h) + var(--panel-gap)); bottom: auto; left: 50%; }
+    .altitude-legend li { width: clamp(16px, 6vw, 22px); }
+}

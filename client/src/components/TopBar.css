@@ -168,6 +168,11 @@
     transition: all 0.15s;
 }
 
+.tb-nav {
+    text-decoration: none;
+    white-space: nowrap;
+}
+
 .tb-lang-btn,
 .tb-icon-btn {
     width: 38px;
@@ -465,10 +470,10 @@
     }
 }
 
-/* Narrow phones: when a stale/live-lost badge is shown, drop the wordmark so the
-   right-hand buttons stay on screen (the logo icon still recenters the map). */
-@media (max-width: 420px) {
-    .top-bar-left:has(.brand-subtitle) .brand-logo h2 {
+/* Phones: drop the wordmark so the right-hand buttons stay on screen (the logo
+   icon still recenters the map). */
+@media (max-width: 480px) {
+    .brand-logo h2 {
         display: none;
     }
 }

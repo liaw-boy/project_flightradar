@@ -119,9 +119,6 @@ export default function App() {
         localStorage.setItem('radar_map_layer', layerId);
     }, []);
 
-    // Computed after mapLayer is declared
-    const colorScheme = mapLayer === 'light' ? 'ALTITUDE_LIGHT' : 'ALTITUDE';
-
     // [v4.2.0] Anomaly alerts from server SSE
     const [anomalyAlerts, setAnomalyAlerts] = useState([]);
     const [showStats, setShowStats] = useState(false);
@@ -552,7 +549,6 @@ export default function App() {
                 onMapReady={handleMapReady}
                 onMapMove={handleMapMove}
                 onUsageUpdate={setUsageStats}
-                colorScheme={colorScheme}
                 mapLayer={mapLayer}
                 trackMode={trackMode}
                 syncViewport={syncViewport}

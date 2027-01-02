@@ -43,6 +43,10 @@ const metarDictionary = {
  */
 const translations = {
     en: {
+        navLiveries: 'Liveries',
+        legendAltitude: 'Altitude',
+        legendGround: 'Ground',
+        legendLabel: 'Path colour shows altitude, 0 to 40,000 feet from left to right',
         // Dashboard
         radarSystem: 'AEROSTRAT',
         sysTime: 'SYS.TIME',
@@ -158,6 +162,10 @@ const translations = {
         callsign: 'CALLSIGN',
     },
     cn: {
+        navLiveries: '彩繪機',
+        legendAltitude: '高度',
+        legendGround: '地面',
+        legendLabel: '航跡顏色代表高度，由左到右為 0 到 40,000 英尺',
         // Dashboard
         radarSystem: 'AEROSTRAT',
         sysTime: '系統時間',
