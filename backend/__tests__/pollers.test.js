@@ -152,3 +152,164 @@ test('afterRegion runs once after a good round, with the time spent, and not aft
         global.fetch = originalFetch;
     }
 });
+
+describe('a region adsb.fi misses is filled from adsb.lol', () => {
+    const { QUERY_CIRCLES } = require('../services/coverageArea');
+    let originalFetch, now, nowSpy;
+    const circleOf = url => QUERY_CIRCLES.find(c => String(url).includes(`/lat/${c.lat}/lon/${c.lon}/`))?.name;
+    const reply = url => ({ ok: true, json: async () => {
+        const c = QUERY_CIRCLES.find(x => x.name === circleOf(url));
+        return { now: Date.now(), ac: [{ icao24: `${String(url).includes('adsb.lol') ? 'b' : 'a'}0000${QUERY_CIRCLES.indexOf(c)}`, lat: 24, lng: 121 }] };
+    } });
+    const calls = host => global.fetch.mock.calls.map(c => String(c[0])).filter(u => u.includes(host));
+    const poller = () => createPollers({
+        normalizeAcRecord: p => p, ingestTrackPoints: jest.fn().mockResolvedValue(undefined),
+        triggerBackgroundResolution: () => {}, regionRequestGapMs: 0,
+    }).fetchGlobalBaseline;
+
+    beforeEach(() => {
+        for (const k of Object.keys(sourceHealth)) delete sourceHealth[k];
+        require('../state/appState').masterStateMap.clear();
+        for (const m of ['error', 'warn', 'info', 'debug']) jest.spyOn(logger, m).mockImplementation(() => {});
+        now = 1_800_000_000_000;
+        nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        originalFetch = global.fetch;
+    });
+    afterEach(() => { global.fetch = originalFetch; nowSpy.mockRestore(); jest.restoreAllMocks(); });
+
+    const down = host => jest.fn(async url => { if (String(url).includes(host)) throw new Error('HTTP 503'); return reply(url); });
+    const run = async (round, seconds, step = 15) => { for (let t = 0; t < seconds; t += step) { now += step * 1000; await round(); } };
+    const states = () => require('../state/appState').masterStateMap;
+
+    test('never asks for more than the 250 NM both providers allow', async () => {
+        global.fetch = down('adsb.fi');
+        await run(poller(), 30);
+        expect(calls('adsb.lol')).toHaveLength(QUERY_CIRCLES.length);
+        for (const [u] of global.fetch.mock.calls) expect(Number(String(u).match(/dist\/(\d+)/)[1])).toBeLessThanOrEqual(250);
+        expect(states().size).toBe(QUERY_CIRCLES.length);
+    });
+
+    test('one failing region neither stops the others nor costs them a fallback request', async () => {
+        global.fetch = jest.fn(async url => {
+            if (String(url).includes('adsb.fi') && circleOf(url) === 'taiwan') throw new Error('HTTP 503');
+            return reply(url);
+        });
+        const round = poller();
+        await run(round, 15);
+        expect(calls('adsb.fi')).toHaveLength(QUERY_CIRCLES.length);
+        expect(calls('adsb.lol')).toHaveLength(0); // a short blip is free
+        await run(round, 600);
+        expect(new Set(calls('adsb.lol').map(circleOf))).toEqual(new Set(['taiwan']));
+        expect(calls('adsb.fi')).toHaveLength(QUERY_CIRCLES.length * 41); // never backed off
+    });
+
+    test('two failing regions do not starve the ones after them', async () => {
+        global.fetch = jest.fn(async url => {
+            if (String(url).includes('adsb.fi') && ['taiwan', 'ryukyu'].includes(circleOf(url))) throw new Error('HTTP 503');
+            return reply(url);
+        });
+        await run(poller(), 60);
+        expect(new Set(calls('adsb.fi').map(circleOf)).size).toBe(QUERY_CIRCLES.length);
+    });
+
+    test('a 4xx stops the round at once and backs off', async () => {
+        global.fetch = jest.fn(async url => String(url).includes('adsb.fi') ? { ok: false, status: 429 } : reply(url));
+        await run(poller(), 60);
+        expect(calls('adsb.fi')).toHaveLength(1);
+    });
+
+    test.each([['no ac list', {}], ['an error body', { error: 'x' }], ['null', null], ['no aircraft anywhere', { ac: [] }]])(
+        'adsb.fi answering 200 with %s counts as missed', async (_name, body) => {
+            global.fetch = jest.fn(async url => String(url).includes('adsb.fi') ? { ok: true, json: async () => body } : reply(url));
+            await run(poller(), 30);
+            expect(calls('adsb.lol')).toHaveLength(QUERY_CIRCLES.length);
+        });
+
+    test('one malformed record does not cost its region', async () => {
+        global.fetch = jest.fn(async url => {
+            const r = await reply(url).json();
+            return { ok: true, json: async () => ({ ...r, ac: [{ hex: 42 }, null, ...r.ac] }) };
+        });
+        const round = createPollers({
+            normalizeAcRecord: p => { if (p.hex) p.hex.toLowerCase(); return p; }, ingestTrackPoints: jest.fn().mockResolvedValue(undefined),
+            triggerBackgroundResolution: () => {}, regionRequestGapMs: 0,
+        }).fetchGlobalBaseline;
+        await run(round, 60);
+        expect(states().size).toBe(QUERY_CIRCLES.length);
+        expect(calls('adsb.lol')).toHaveLength(0);
+    });
+
+    test('asks adsb.lol for one region at most once a minute, but retries a failure sooner', async () => {
+        global.fetch = down('adsb.fi');
+        const round = poller();
+        await run(round, 75);
+        expect(calls('adsb.lol')).toHaveLength(QUERY_CIRCLES.length);
+        await run(round, 15);
+        expect(calls('adsb.lol')).toHaveLength(QUERY_CIRCLES.length * 2);
+
+        global.fetch = down('adsb.'); // both down
+        await run(round, 60);
+        const failed = calls('adsb.lol').length;
+        global.fetch = down('adsb.fi');
+        await run(round, 15);
+        expect(failed).toBeGreaterThan(0);
+        expect(calls('adsb.lol').length).toBeGreaterThan(0);
+    });
+
+    test('never passes 300 requests in any 24 h, midnight included, and keeps the last 100 for Taiwan', async () => {
+        now = Date.UTC(2027, 0, 15, 22, 0, 0);
+        global.fetch = down('adsb.fi');
+        const asked = [];
+        const inner = global.fetch;
+        global.fetch = jest.fn(async url => { if (String(url).includes('adsb.lol')) asked.push([now, circleOf(url)]); return inner(url); });
+        await run(poller(), 30 * 3600, 60);
+        for (const [t] of asked) expect(asked.filter(([x]) => x > t - 86_400_000 && x <= t).length).toBeLessThanOrEqual(300);
+        const firstDay = asked.filter(([t]) => t < asked[0][0] + 86_400_000);
+        expect(firstDay.filter(([, c]) => c !== 'taiwan').length).toBeLessThanOrEqual(200);
+        expect(firstDay.slice(200).every(([, c]) => c === 'taiwan')).toBe(true);
+        expect(asked.length).toBeGreaterThan(300); // the allowance comes back after 24 h
+    });
+
+    test('a region that failed on adsb.lol is retried within the minute', async () => {
+        global.fetch = jest.fn(async url => {
+            if (circleOf(url) === 'taiwan') throw new Error('HTTP 503');
+            return reply(url);
+        });
+        await run(poller(), 75);
+        expect(calls('adsb.lol').length).toBeGreaterThan(1);
+        expect(new Set(calls('adsb.lol').map(circleOf))).toEqual(new Set(['taiwan']));
+    });
+
+    test('says once, not every minute, that the allowance for the other regions is used up', async () => {
+        global.fetch = down('adsb.fi');
+        await run(poller(), 90 * 60);
+        expect(logger.warn.mock.calls.filter(c => /allowance used up/.test(c[1]))).toHaveLength(1);
+    });
+
+    test('one region adsb.lol keeps failing does not block the others', async () => {
+        global.fetch = jest.fn(async url => {
+            if (String(url).includes('adsb.fi') || circleOf(url) === 'ryukyu') throw new Error('HTTP 503');
+            return reply(url);
+        });
+        await run(poller(), 5 * 60);
+        expect(new Set(calls('adsb.lol').map(circleOf)).size).toBe(QUERY_CIRCLES.length);
+        expect(states().size).toBe(QUERY_CIRCLES.length - 1);
+    });
+
+    test.each([['an hour fast', 3_600_000], ['missing', NaN]])('a source clock that is %s is replaced by ours', async (_name, skew) => {
+        const seen = [];
+        global.fetch = jest.fn(async url => ({ ok: true, json: async () => ({ ...await reply(url).json(), now: now + skew }) }));
+        await createPollers({
+            normalizeAcRecord: (p, sourceNow) => { seen.push(sourceNow); return p; }, ingestTrackPoints: jest.fn().mockResolvedValue(undefined),
+            triggerBackgroundResolution: () => {}, regionRequestGapMs: 0,
+        }).fetchGlobalBaseline();
+        expect(new Set(seen)).toEqual(new Set([now]));
+    });
+
+    test('no outage alert while the fallback keeps the map alive', async () => {
+        global.fetch = down('adsb.fi');
+        await run(poller(), 20 * 60);
+        expect(logger.error).not.toHaveBeenCalled();
+        expect(states().size).toBe(QUERY_CIRCLES.length);
+    });
+});

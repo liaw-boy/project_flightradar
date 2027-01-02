@@ -1145,6 +1145,7 @@ app.get('/api/liveries', (req, res) => {
 });
 
 const { createPollers } = require('./services/pollers');
+const { liveMetadata } = require('./services/liveMetadata');
 const { fetchGlobalBaseline, enrichAndIngest } = createPollers({
     normalizeAcRecord, ingestTrackPoints, triggerBackgroundResolution,
     afterRegion: roundMs => liveries.poll({ roundMs }),
@@ -1177,7 +1178,7 @@ if (!BACKGROUND_JOBS_ENABLED) {
 // before: one more reversible step (10s->15s) rather than jumping straight
 // to a heavier cut with no data to justify it. Re-observe again from here.
 if (BACKGROUND_JOBS_ENABLED) {
-    setInterval(fetchGlobalBaseline,    15_000);   // Taiwan + Japan via adsb.fi v3; adsb.lol capped fallback (pollers.js)
+    setInterval(fetchGlobalBaseline,    15_000);   // Taiwan + Japan via adsb.fi v3; adsb.lol fills missed regions (pollers.js)
     // [2026-10-19] The viewport-overlay and military/LADD tiers were removed:
     // airplanes.live has no free API, and a second adsb.fi poller would break
     // its 1 req/s limit (the regional baseline already covers the area).
@@ -2011,6 +2012,7 @@ app.get('/api/airline/:callsign', (req, res) => {
 // ==========================================
 app.get('/api/aircraft/:icao24', async (req, res) => {
     const icao24 = req.params.icao24.toLowerCase();
+    if (!isValidIcao24(icao24)) return res.status(400).json({ error: 'Invalid ICAO24 format' });
 
     try {
         // [DB CACHE] 1. 優先從 RouteStore 讀取
@@ -2041,29 +2043,14 @@ app.get('/api/aircraft/:icao24', async (req, res) => {
 
         logger.debug('FUSION', `Resolving metadata for ${icao24}`);
 
-        // --- Tier 2: adsb.fi (Fast, Open Data, Good for Typecode/Registration) ---
-        let fusionData = null;
-        try {
-            const fiRes = await fetch(`https://opendata.adsb.fi/api/v2/hex/${icao24}`, { signal: AbortSignal.timeout(3000) });
-            if (fiRes.ok) {
-                const fiData = await fiRes.json();
-                if (fiData.ac && fiData.ac.length > 0) {
-                    const ac = fiData.ac[0];
-                    logger.debug('FUSION', `adsb.fi resolved ${icao24}: reg=${ac.r} type=${ac.t}`);
-                    fusionData = {
-                        registration: ac.r || '',
-                        typecode: ac.t || '',
-                        model: ac.type || '',
-                        operatorCallsign: ac.flight || '',
-                        source: 'adsb.fi'
-                    };
-                }
-            }
-        } catch (e) { logger.debug('FUSION', `adsb.fi failed for ${icao24}: ${e.message}`); }
-        // [2026-09] Tier 3 (OpenSky Network) removed — its metadata endpoint
-        // is dead (returns 410 Gone). No replacement tier: if adsb.fi didn't
-        // have a typecode, fusionData stays as-is and falls through to
-        // whatever "Finalize & Save" below does with partial/null data.
+        const live = liveMetadata(icao24);
+        const fusionData = live && {
+            // Only what the feed has: an empty field would wipe a stored value.
+            ...(live.registration && { registration: live.registration }),
+            ...(live.typecode && { typecode: live.typecode }),
+            ...(live.callsign && { operatorCallsign: live.callsign }),
+            source: 'adsb.fi',
+        };
 
         // --- Finalize & Save ---
         if (fusionData) {
@@ -2081,7 +2068,10 @@ app.get('/api/aircraft/:icao24', async (req, res) => {
             });
         }
 
-        // Both failed, mark as noData but keep registry info if available
+        // Not on the map right now: an older answer beats none, and must not be marked noData.
+        if (hasTypecode) return res.json({ ...aircraft, typecode: aircraft.typecode || aircraft.type_code, age: registry?.age || null, source: 'cache' });
+
+        // Nothing known: mark as noData but keep registry info if available
         await Aircraft.findOneAndUpdate({ icao24 }, { icao24, noData: true, lastUpdated: new Date() }, { upsert: true });
         return res.json({ 
             icao24, 

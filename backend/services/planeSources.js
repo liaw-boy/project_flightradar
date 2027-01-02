@@ -23,10 +23,12 @@
 // position timestamp regardless of server-clock drift between sources.
 const EMERGENCY_SQUAWKS = new Set(['7500', '7600', '7700']);
 
+const text = (v, max) => (typeof v === 'string' && v.length <= max && v) || null;
+
 function normalizeAcRecord(p, sourceNowMs) {
     const nowSec = (sourceNowMs != null ? sourceNowMs : Date.now()) / 1000;
     const squawk = p.squawk || null;
-    const posTime = p.seen_pos != null ? (nowSec - p.seen_pos) : null;
+    const posTime = p.seen_pos != null ? (nowSec - Math.max(0, p.seen_pos)) : null;
     return {
         icao24:      p.hex?.toLowerCase(),
         callsign:    (p.flight || '').trim(),
@@ -54,10 +56,10 @@ function normalizeAcRecord(p, sourceNowMs) {
         // Falling back to p.type here was writing values like "tisb_other"
         // into the aircraft metadata cache as if they were the model, which
         // then blocked every downstream metadata lookup from ever retrying.
-        typecode:    p.t || null,
-        registration: p.r || null,
-        operator:    p.ownOp || null,
-        description: p.desc || null,
+        typecode:    text(p.t, 8),
+        registration: text(p.r, 16),
+        operator:    text(p.ownOp, 120),
+        description: text(p.desc, 120),
         year:        p.year || null,
         navModes:    p.nav_modes || null,
         category:    p.category || null,

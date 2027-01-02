@@ -32,7 +32,7 @@ function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackground
     // ── Tier 1: Regional Baseline (Taiwan + Japan) ─────────────────────────────
     // Primary: adsb.fi v3, one query per coverage circle (15s interval — see
     // server.js's setInterval(fetchGlobalBaseline, ...)).
-    // Fallback: adsb.lol, rate-capped to its 500/day limit.
+    // Fallback: adsb.lol, per missed region, inside its 500/day limit.
 
     // A single failed cycle (one source hiccup) is normal and already handled by
     // the per-source circuit breakers. This tracks the harder failure: adsb.lol
@@ -74,72 +74,133 @@ function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackground
 
     const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-    async function fetchAdsbFiRegion() {
-        const byIcao = new Map();
-        let okCircles = 0;
-        const t0 = performance.now();
-        for (const [i, c] of QUERY_CIRCLES.entries()) {
-            if (cbOpen('adsb.fi-v3')) { logSuppressedSource('adsb.fi-v3'); break; }
-            if (i > 0 && regionRequestGapMs > 0) await sleep(regionRequestGapMs); // adsb.fi: 1 req/s
+    // Both providers use the same path shape and cap the radius at 250 NM.
+    // (The fallback used to ask for 1000 NM: adsb.lol answers that with 403,
+    // which the breaker read as a ban, so it never once worked.)
+    async function fetchCircle(baseUrl, c) {
+        const r = await fetch(`${baseUrl}/lat/${c.lat}/lon/${c.lon}/dist/${QUERY_RADIUS_NM}`, {
+            headers: { 'User-Agent': upstreamUserAgent() },
+            signal: AbortSignal.timeout(5000),
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const data = await r.json().catch(() => null);
+        if (!Array.isArray(data?.ac)) throw new Error('unusable response body');
+        // Positions are merged by time, so a source with a wrong clock would block the other one.
+        const sourceNow = Math.abs(data.now - Date.now()) < 60_000 ? data.now : Date.now();
+        const planes = [];
+        for (const ac of data.ac) {
             try {
-                const r = await fetch(`https://opendata.adsb.fi/api/v3/lat/${c.lat}/lon/${c.lon}/dist/${QUERY_RADIUS_NM}`, {
-                    headers: { 'User-Agent': upstreamUserAgent() },
-                    signal: AbortSignal.timeout(8000),
-                });
-                if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                const data = await r.json();
-                for (const ac of Array.isArray(data?.ac) ? data.ac : []) {
-                    if (!ac || typeof ac !== 'object') continue; // one bad record must not abort the round
-                    const p = normalizeAcRecord(ac, data.now);
-                    const key = p.icao24 || p.hex;
-                    if (key && inCoverage(p.lat, p.lng)) byIcao.set(key, p); // circles overlap — dedupe
-                }
-                okCircles++;
+                const p = normalizeAcRecord(ac, sourceNow);
+                if ((p.icao24 || p.hex) && inCoverage(p.lat, p.lng)) planes.push(p);
+            } catch { /* one malformed record must not cost the region */ }
+        }
+        return planes;
+    }
+    const byId = planes => [...new Map(planes.map(p => [p.icao24 || p.hex, p])).values()]; // circles overlap
+
+    // circle name -> ms of its last good answer, from either provider. Starts at
+    // "now" so a restart does not read as every region having been dark.
+    const _circleOkAt = new Map(QUERY_CIRCLES.map(c => [c.name, Date.now()]));
+    let _nextCircle = 0;
+
+    // One region failing is not the host failing: the round carries on, and only
+    // stops at a second failure or at any 4xx (adsb.fi counts those towards an IP
+    // ban). The next round starts after the last region asked, so the regions
+    // behind a failing one still get their turn.
+    async function fetchAdsbFiRegion() {
+        if (cbOpen('adsb.fi-v3')) { logSuppressedSource('adsb.fi-v3'); return { states: [], missed: QUERY_CIRCLES }; }
+        const t0 = performance.now();
+        const order = [...QUERY_CIRCLES.slice(_nextCircle), ...QUERY_CIRCLES.slice(0, _nextCircle)];
+        const answered = new Set();
+        const planes = [];
+        let failures = 0, lastError = 'no aircraft in any region';
+        for (const [i, c] of order.entries()) {
+            if (i > 0 && regionRequestGapMs > 0) await sleep(regionRequestGapMs); // adsb.fi: 1 req/s
+            _nextCircle = (QUERY_CIRCLES.indexOf(c) + 1) % QUERY_CIRCLES.length;
+            try {
+                planes.push(...await fetchCircle('https://opendata.adsb.fi/api/v3', c));
+                answered.add(c);
             } catch (e) {
-                // Stop the round on the first failure: firing the remaining
-                // circles anyway would only add failed requests, which adsb.fi
-                // counts toward an IP restriction.
-                cbTrip('adsb.fi-v3', e.message);
+                lastError = e.message;
                 logger.warn('SYNC', `adsb.fi-v3 ${c.name} failed: ${e.message}`);
+                if (/^HTTP 4/.test(e.message)) { cbTrip('adsb.fi-v3', e.message); break; }
+                if (++failures === 2) break;
+            }
+        }
+        // Six empty answers are an upstream fault, not an empty sky.
+        if (planes.length === 0) {
+            if (!cbOpen('adsb.fi-v3')) cbTrip('adsb.fi-v3', lastError);
+            return { states: [], missed: QUERY_CIRCLES };
+        }
+        for (const c of answered) _circleOkAt.set(c.name, Date.now());
+        if (!cbOpen('adsb.fi-v3')) cbReset('adsb.fi-v3', planes.length, Math.round(performance.now() - t0));
+        return { states: byId(planes), missed: QUERY_CIRCLES.filter(c => !answered.has(c)) };
+    }
+
+    // adsb.lol allows 500 req/day per IP, shared with server.js's trace/static
+    // proxies, so this takes at most 300 in any 24 h. Aircraft stay on the map for
+    // 90 s: a region is asked for once it has missed two rounds, then once a minute.
+    // A total outage spends 6 a minute, so the last 100 are kept for Taiwan.
+    // shortcut: the count is in memory and restarts at 0 with the service; persist
+    // it if adsb.lol ever answers 429 after a restart.
+    const ADSB_LOL_LIMIT = 300;
+    const ADSB_LOL_TAIWAN_RESERVE = 100;
+    const ADSB_LOL_WINDOW_MS = 24 * 60 * 60_000;
+    const ADSB_LOL_DARK_AFTER_MS = 25_000; // under two rounds, so timer jitter does not cost a third
+    const ADSB_LOL_CIRCLE_INTERVAL_MS = 55_000; // under four rounds, same reason
+    let _adsbLolSpentAt = []; // ms of each request in the window
+    let _adsbLolOkAt = 0;
+    const _adsbLolLimitNotedAt = new Map(); // limit -> ms, told at most once a day
+    const _adsbLolServedAt = new Map();
+    const _adsbLolAskedAt = new Map();
+    async function fetchAdsbLolFallback(missed) {
+        const planes = [];
+        const t0 = performance.now();
+        let asked = 0;
+        // Longest-waiting first, so one region that keeps failing cannot hold up the rest.
+        const waiting = [...missed].sort((a, b) => (_adsbLolAskedAt.get(a.name) || 0) - (_adsbLolAskedAt.get(b.name) || 0));
+        for (const c of waiting) {
+            const now = Date.now();
+            if (now - _circleOkAt.get(c.name) < ADSB_LOL_DARK_AFTER_MS) continue;
+            if (now - (_adsbLolServedAt.get(c.name) || 0) < ADSB_LOL_CIRCLE_INTERVAL_MS) continue;
+            if (cbOpen('adsb.lol')) { logSuppressedSource('adsb.lol'); break; }
+            _adsbLolSpentAt = _adsbLolSpentAt.filter(t => now - t < ADSB_LOL_WINDOW_MS);
+            const limit = c.name === 'taiwan' ? ADSB_LOL_LIMIT : ADSB_LOL_LIMIT - ADSB_LOL_TAIWAN_RESERVE;
+            if (_adsbLolSpentAt.length >= limit) {
+                if (!(now - _adsbLolLimitNotedAt.get(limit) < ADSB_LOL_WINDOW_MS)) {
+                    _adsbLolLimitNotedAt.set(limit, now);
+                    logger.warn('SYNC', `adsb.lol allowance used up for ${c.name} (${limit} in 24 h)`);
+                    notifyDiscord({
+                        icon: 'outageDown', color: 'orange',
+                        title: 'AEROSTRAT 備援額度用完',
+                        description: `adsb.fi 持續失敗，備援 adsb.lol 的每日額度已用到上限，${c.name === 'taiwan' ? '台灣' : '日本各區'}暫時停止更新。`,
+                    }, 'DISCORD_OUTAGE_WEBHOOK_URL');
+                }
+                continue;
+            }
+            _adsbLolSpentAt.push(now);
+            _adsbLolAskedAt.set(c.name, now);
+            if (asked++ > 0 && regionRequestGapMs > 0) await sleep(regionRequestGapMs);
+            try {
+                planes.push(...await fetchCircle('https://api.adsb.lol/v2', c));
+                _adsbLolServedAt.set(c.name, now);
+                _circleOkAt.set(c.name, Date.now());
+                cbReset('adsb.lol', planes.length, Math.round(performance.now() - t0));
+            } catch (e) {
+                cbTrip('adsb.lol', e.message);
+                logger.warn('SYNC', `adsb.lol ${c.name} failed: ${e.message}`);
                 break;
             }
         }
-        // Only a full round clears the breaker; a partial one keeps its cooldown.
-        if (okCircles === QUERY_CIRCLES.length) cbReset('adsb.fi-v3', byIcao.size, Math.round(performance.now() - t0));
-        return [...byIcao.values()];
-    }
-
-    // adsb.lol allows 500 req/day per IP. One wide query at most every 4 min
-    // (<= 360/day) leaves headroom for server.js's trace/static proxies.
-    const ADSB_LOL_MIN_INTERVAL_MS = 4 * 60_000;
-    let _lastAdsbLolAt = 0;
-    async function fetchAdsbLolFallback() {
-        if (cbOpen('adsb.lol')) { logSuppressedSource('adsb.lol'); return []; }
-        if (Date.now() - _lastAdsbLolAt < ADSB_LOL_MIN_INTERVAL_MS) return [];
-        _lastAdsbLolAt = Date.now();
-        const t0 = performance.now();
-        try {
-            // 1000 NM around (34N, 132E) reaches both Kinmen and eastern Hokkaido.
-            const r = await fetch('https://api.adsb.lol/v2/lat/34/lon/132/dist/1000', {
-                headers: { 'User-Agent': upstreamUserAgent() },
-                signal: AbortSignal.timeout(14000),
-            });
-            if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            const data = await r.json();
-            const states = (Array.isArray(data?.ac) ? data.ac : [])
-                .filter(p => p && typeof p === 'object')
-                .map(p => normalizeAcRecord(p, data.now))
-                .filter(p => inCoverage(p.lat, p.lng));
-            cbReset('adsb.lol', states.length, Math.round(performance.now() - t0));
-            return states;
-        } catch (e) {
-            cbTrip('adsb.lol', e.message);
-            logger.warn('SYNC', `adsb.lol failed: ${e.message}`);
-            return [];
-        }
+        if (planes.length > 0) _adsbLolOkAt = Date.now();
+        return byId(planes);
     }
 
     const _baselineGuard = createStuckGuard('fetchGlobalBaseline', notifyDiscord);
+    function publish(states) {
+        mergeStates(states, 'upsert');
+        pruneAndBroadcast();
+    }
     async function fetchGlobalBaseline() {
         if (_baselineGuard.shouldSkip()) return;
         _baselineGuard.enter();
@@ -153,14 +214,17 @@ function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackground
             // so it is now primary: one 250 NM query per coverage circle (see
             // coverageArea.js). adsb.fi's /v2/snapshot is feeder-only (always
             // 403, and 403s count toward an IP restriction) and is no longer
-            // called. adsb.lol is a rate-capped fallback only.
-            let states = await fetchAdsbFiRegion();
-            let source = states.length > 0 ? 'adsb.fi-v3' : '';
-            if (states.length === 0) {
-                states = await fetchAdsbLolFallback();
-                if (states.length > 0) source = 'adsb.lol';
-            }
+            // called. adsb.lol only fills regions adsb.fi missed.
+            const primary = await fetchAdsbFiRegion();
+            if (primary.states.length > 0) publish(primary.states); // do not make these wait for the fallback
+            const filled = primary.missed.length > 0 ? await fetchAdsbLolFallback(primary.missed) : [];
+            if (filled.length > 0) publish(filled); // merge keeps the newer position when both have a plane
+            const states = byId([...filled, ...primary.states]);
+            const source = [primary.states.length > 0 && 'adsb.fi-v3', filled.length > 0 && 'adsb.lol'].filter(Boolean).join('+');
 
+            // Between two fallback rounds (one a minute) there is nothing new, but
+            // the map is still inside the aircraft lifetime: not an outage.
+            if (states.length === 0 && Date.now() - _adsbLolOkAt < 90_000) return;
             if (states.length === 0) {
                 logger.warn('SYNC', 'Global baseline: all sources failed — using stale cache');
                 getGlobalPlanesCache().stale = true;
@@ -206,8 +270,6 @@ function createPollers({ normalizeAcRecord, ingestTrackPoints, triggerBackground
                 _consecutiveTotalOutageCycles = 0;
             }
 
-            mergeStates(states, 'upsert');
-            pruneAndBroadcast();
             logger.info('SYNC', `✅ Regional baseline: ${states.length} planes | source: ${source} | ${Math.round(performance.now()-t0)}ms`);
 
             await enrichAndIngest();
