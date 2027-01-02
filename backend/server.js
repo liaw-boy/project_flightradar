@@ -422,7 +422,7 @@ app.get('/api/flight-details/:hex/:callsign', async (req, res) => {
     // this file) — safe to call here. Without this check, an attacker could
     // hit this route with unlimited distinct hex/callsign pairs to defeat
     // the cache (keyed by hex) and burn the paid AeroDataBox quota + hammer
-    // hexdb.io/planespotters.net on every single request.
+    // planespotters.net on every single request.
     if (!isValidIcao24(hex)) return res.status(400).json({ error: 'Invalid ICAO24 format' });
     if (!/^[A-Z0-9]{2,8}$/.test(callsign)) return res.status(400).json({ error: 'Invalid callsign format' });
     const cacheKey = `details_${hex}`;
@@ -451,26 +451,21 @@ app.get('/api/flight-details/:hex/:callsign', async (req, res) => {
             signal: AbortSignal.timeout(4000)
         }).then(r => r.ok ? r.json() : null).catch(() => null),
 
-        // c. [Static Metadata] HexDB
-        fetch(`https://hexdb.io/api/v1/aircraft/${encodeURIComponent(hex)}`, { signal: AbortSignal.timeout(3000) })
-            .then(r => r.ok ? r.json() : null).catch(() => null),
-
-        // d. [Photos] Planespotters
+        // c. [Photos] Planespotters
         fetch(`https://api.planespotters.net/pub/photos/hex/${encodeURIComponent(hex)}`, {
             headers: { 'User-Agent': upstreamUserAgent('AEROSTRAT/5.0') },
             signal: AbortSignal.timeout(4000)
         }).then(r => r.ok ? r.json() : null).catch(() => null),
 
-        // e. [Internal Cache] Local Aircraft store metadata (Phase 7 Correction Priority)
+        // d. [Internal Cache] Local Aircraft store metadata (Phase 7 Correction Priority)
         Aircraft.findOne({ icao24: hex }) .catch(() => null)
     ]);
 
     // 3. Data Normalization (MergedFlightData)
-    const [osRes, routeRes, hexRes, photoRes, localRes] = results.map(r => r.status === 'fulfilled' ? r.value : null);
+    const [osRes, routeRes, photoRes, localRes] = results.map(r => r.status === 'fulfilled' ? r.value : null);
 
     const osState = osRes?.states?.[0] || {};
     const routeInfo = routeRes?.[0] || {};
-    const aircraftInfo = hexRes || {};
     const photoData = photoRes?.photos?.[0] || {};
     const localInfo = localRes || {};
 
@@ -505,11 +500,10 @@ app.get('/api/flight-details/:hex/:callsign', async (req, res) => {
             }
         },
         aircraft: {
-            // Priority: Local Cache > HexDB
-            model: localInfo.model || aircraftInfo.typeName || aircraftInfo.type || 'Unknown Model',
-            registration: localInfo.registration || aircraftInfo.registration || 'N/A',
-            airline: localInfo.operator || aircraftInfo.operator || 'Unknown Airline',
-            typecode: localInfo.typecode || aircraftInfo.icaotype || 'Unknown'
+            model: localInfo.model || 'Unknown Model',
+            registration: localInfo.registration || osState.registration || 'N/A',
+            airline: localInfo.operator || 'Unknown Airline',
+            typecode: localInfo.typecode || osState.typecode || 'Unknown'
         },
         photo: {
             url: photoData.thumbnail_large?.src || photoData.thumbnail?.src || null,
@@ -1381,7 +1375,7 @@ app.get('/api/flight/complete-details/:hex/:callsign', (req, res, next) => {
     // This is the one fusion route that used to skip the same isValidIcao24()
     // check every sibling route applies (see lines 523/1339/1398 above) —
     // hex/callsign flow unencoded into template-literal URLs sent to several
-    // third-party hosts (adsbdb/hexdb/adsb.fi/planespotters/aerodatabox) and
+    // third-party hosts (adsbdb/adsb.fi/planespotters/aerodatabox) and
     // key an unbounded in-memory cache (db/aircraftStore.js, db/routeStore.js).
     if (!isValidIcao24(req.params.hex)) return res.status(400).json({ error: 'Invalid ICAO24 format' });
     if (!/^[A-Za-z0-9]{1,10}$/.test(req.params.callsign)) return res.status(400).json({ error: 'Invalid callsign format' });

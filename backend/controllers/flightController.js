@@ -84,25 +84,6 @@ function fetchFidsBoardTiming(flightNumber, originIata, destinationIata) {
     };
 }
 
-// [LOG] Rate-limit noisy external-API fail logs — only print first N per rolling window
-function makeRateLimitedLogger(maxPerWindow = 3, windowMs = 60000) {
-    let count = 0;
-    let windowStart = Date.now();
-    return (tag, msg) => {
-        const now = Date.now();
-        if (now - windowStart > windowMs) {
-            if (count > maxPerWindow) {
-                logger.warn(tag, `... ${count - maxPerWindow} more suppressed in the last minute`);
-            }
-            count = 0;
-            windowStart = now;
-        }
-        count++;
-        if (count <= maxPerWindow) logger.warn(tag, msg);
-    };
-}
-const logHexDbFail  = makeRateLimitedLogger(3);
-
 // FAA registry "operator" names frequently belong to owner-trusts, banks,
 // leasing companies, private individuals, or clubs rather than airlines.
 // Reject these before using them as an airline_name fallback so we don't
@@ -206,7 +187,7 @@ async function fetchNOAAWeather(iata) {
     }
 }
 
-// adsbdb.com Aircraft Registry (Layer 3 Aircraft Metadata)
+// adsbdb.com Aircraft Registry (Layer 2 Aircraft Metadata)
 // Replaces the old tar1090 static-DB fallback: `api.adsb.lol/v2/static/db/`
 // has returned 404 for every prefix for some time, so that layer was
 // permanently dead weight. adsbdb is free, keyless, and — unlike tar1090 —
@@ -393,31 +374,13 @@ exports.getCompleteDetailsInternal = async (hex, callsign) => {
                 };
             }
 
-            // Layer 2: HexDB (Fallback)
-            const isStillMissing = !info.type || info.type === 'Unknown' || !info.registration || info.registration === 'Unknown';
-            if (isStillMissing) {
-                try {
-                    const res = await fetch(`https://hexdb.io/api/v1/aircraft/${hex}`, { signal: AbortSignal.timeout(4000) });
-                    if (res.ok) {
-                        const data = await res.json();
-                        if (data && (data.ICAOTypeCode || data.Type)) {
-                            logger.debug('FUSION', `L2 HexDB enriched: ${hex}`);
-                            info.type = data.ICAOTypeCode || data.Type || info.type;
-                            info.registration = data.Registration || info.registration;
-                        }
-                    }
-                } catch (e) {
-                    logHexDbFail('FUSION', `HexDB failed for ${hex}: ${e.message}`);
-                }
-            }
-
-            // Layer 3: adsbdb registry — also the only source for manufacturer
+            // Layer 2: adsbdb registry — also the only source for manufacturer
             // and airline, so it fires even when type/registration are known.
             const stillMissingRichData = !info.type || info.type === 'Unknown' ||
                 !info.airline || info.airline === 'Unknown' ||
                 !info.manufacturer || info.manufacturer === 'Unknown';
             if (stillMissingRichData) {
-                logger.debug('FUSION', `L3 adsbdb fallback for ${hex}`);
+                logger.debug('FUSION', `L2 adsbdb fallback for ${hex}`);
                 const adsbdbData = await fetchAdsbdbAircraft(hex);
                 if (adsbdbData) {
                     info = {
@@ -434,7 +397,7 @@ exports.getCompleteDetailsInternal = async (hex, callsign) => {
             // The feed names the owner, often a bank, so it is the last choice.
             if ((!info.airline || info.airline === 'Unknown') && isLikelyAirlineName(live?.operator)) info.airline = live.operator;
 
-            // Layer 4: Tactical Unknown Check
+            // Layer 3: Tactical Unknown Check
             if ((!info.type || info.type === 'Unknown') && !dbAircraft) {
                 return { isTacticalUnknown: true };
             }
@@ -637,7 +600,7 @@ exports.getCompleteDetailsInternal = async (hex, callsign) => {
                     icon_type: data.icon_type || (dbAircraft ? dbAircraft.icon_type : 'STANDARD_JET'),
                     description: data.description || data.desc || (dbAircraft ? (dbAircraft.model || dbAircraft.description) : null),
                     // [Photo Fix] adsbdb's `url_photo` was fetched in the metadata
-                    // waterfall (Layer 3) but never actually used — it was computed
+                    // waterfall (Layer 2) but never actually used — it was computed
                     // into `info.photoUrl` and then silently dropped on the floor.
                     // Carry it through so it can serve as a fallback below.
                     photoUrl: data.photoUrl || null,
