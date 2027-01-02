@@ -85,7 +85,7 @@ AEROSTRAT 是一款專為航空愛好者設計的即時雷達，涵蓋台灣（�
 - WebSocket 斷線超過 8 秒顯示 `LIVE LOST`；後台資料過期顯示 `DATA STALE`
 
 ### 行動裝置支援
-- **MobileSheet** — 底部滑出式面板，顯示飛機詳情與互動操作
+- **mobile/** — 手機介面：搜尋列、底部分頁與可拖曳的詳情面板
 - **響應式佈局** — 桌面側邊欄 / 手機底部 sheet 自動切換
 
 ### 系統監控
@@ -154,7 +154,7 @@ project_aerostrat/
 │   └── __tests__/           # 單元測試 + API 整合測試
 ├── client/
 │   ├── src/
-│   │   ├── components/      # React 元件（MapView、Sidebar、TopBar、MobileSheet 等）
+│   │   ├── components/      # React 元件（MapView、Sidebar、TopBar、mobile/ 等）
 │   │   ├── hooks/           # useI18n、useAnomalyStream、useFlightData 等
 │   │   ├── utils/           # 飛機圖示、渲染工具
 │   │   ├── services/        # DataManager、IndexedDB 快取

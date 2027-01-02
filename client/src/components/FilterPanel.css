@@ -199,21 +199,6 @@
     border-color: var(--accent);
 }
 
-/* RWD */
-@media (max-width: 768px) {
-    .filter-panel:not(.embedded) {
-        display: none;
-    }
-    .filter-panel.embedded {
-        min-width: unset;
-        width: 100%;
-    }
-    .filter-option {
-        min-height: 40px;
-        font-size: 14px;
-    }
-}
-
 /* Map Layer Grid */
 .layer-grid {
     display: grid;

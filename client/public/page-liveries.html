@@ -2,7 +2,7 @@
 <html lang="zh-TW">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>彩繪機動態</title>
 <meta name="description" content="台灣、香港、澳門、日本彩繪機目前在哪裡，下一班可能飛哪裡。">
 <link rel="icon" href="/favicon.svg">
@@ -61,6 +61,16 @@ li .photo{height:5rem;border-radius:.4rem}
 .links{display:flex;flex-wrap:wrap;gap:0 1rem}
 .ext{display:inline-block;font-size:.88rem;padding:.3rem 0}
 footer{color:var(--soft);font-size:.9rem;padding:2rem 0 3rem;display:grid;gap:.4rem;max-width:46rem}
+.tabs{display:none}
+@media(max-width:768px),(max-height:500px) and (pointer:coarse){
+nav.top{display:none}
+body{padding-bottom:calc(56px + env(safe-area-inset-bottom,0px))}
+header{padding-top:calc(1.25rem + env(safe-area-inset-top,0px))}
+.tabs{position:fixed;z-index:5;inset:auto 0 0 0;display:flex;gap:0;height:calc(56px + env(safe-area-inset-bottom,0px));padding:0 0 env(safe-area-inset-bottom,0px);background:var(--card);border-top:1px solid var(--line)}
+.tabs a{flex:1;flex-direction:column;justify-content:center;gap:3px;min-height:0;padding:0;border-radius:0;color:var(--soft);font-size:13px;font-weight:500;line-height:1.2}
+.tabs a[aria-current]{background:none;font-weight:700}
+.tabs svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+}
 @media(max-width:56rem){li{grid-template-columns:7rem minmax(0,1fr);gap:.55rem .9rem;align-items:start}li .photo{grid-row:span 3;height:4.6rem}}
 @media(max-width:30rem){li{grid-template-columns:minmax(0,1fr)}li .photo{height:9rem;grid-row:auto}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -68,7 +78,7 @@ footer{color:var(--soft);font-size:.9rem;padding:2rem 0 3rem;display:grid;gap:.4
 </head>
 <body>
 <div class="wrap">
-<nav aria-label="主選單"><a href="/">地圖</a><a href="/page-liveries.html" aria-current="page">彩繪機</a></nav>
+<nav class="top" aria-label="主選單"><a href="/">地圖</a><a href="/page-liveries.html" aria-current="page">彩繪機</a></nav>
 <header><h1>彩繪機動態</h1><p class="sub" id="status" role="status">正在讀取飛機位置</p></header>
 <main>
 <section aria-labelledby="h-in"><div class="head"><h2 id="h-in">正在飛往台灣</h2><span id="in-count"></span></div><div id="inbound" class="inbound"></div></section>
@@ -83,6 +93,7 @@ footer{color:var(--soft);font-size:.9rem;padding:2rem 0 3rem;display:grid;gap:.4
 <p>位置資料來自 <a href="https://adsb.fi">adsb.fi</a>，航線來自 <a href="https://www.adsbdb.com">adsbdb</a>，照片來自 <a href="https://www.planespotters.net">Planespotters.net</a>。塗裝可能已更換；照片是這架飛機過去的樣子，不一定拍到現在的彩繪。</p>
 </footer>
 </div>
+<nav class="tabs" aria-label="主選單"><a href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"/><path d="M15 5.764v15"/><path d="M9 3.236v15"/></svg>地圖</a><a href="/?panel=list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></svg>飛機</a><a href="/page-liveries.html" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 10 3 3"/><path d="M6.5 21A3.5 3.5 0 1 0 3 17.5a2.62 2.62 0 0 1-.708 1.792A1 1 0 0 0 3 21z"/><path d="M9.969 17.031 21.378 5.624a1 1 0 0 0-3.002-3.002L6.967 14.031"/></svg>彩繪機</a><a href="/?panel=settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/></svg>設定</a></nav>
 <script>
 'use strict';
 const FILTERS=[['all','全部',()=>true],['TW','台灣',a=>a.region==='TW'],['HK','香港、澳門',a=>a.region==='HK'],['JP','日本',a=>a.region==='JP'],['soon','可能來台灣',a=>a.toTaiwan],['flying','飛行中',a=>a.status==='flying']];

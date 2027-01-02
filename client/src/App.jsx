@@ -3,8 +3,9 @@ import LoadingScreen from './components/LoadingScreen';
 import Dashboard from './components/Dashboard';
 import DevPanel from './components/DevPanel';
 import Sidebar from './components/Sidebar';
-import MobileSheet from './components/MobileSheet';
-import SearchBar from './components/SearchBar';
+import MobileChrome from './components/mobile/MobileChrome';
+import FlightSheet from './components/mobile/FlightSheet';
+import './components/mobile/mobile.css';
 import TopBar from './components/TopBar';
 import MapView from './components/MapView';
 import PlaneList from './components/PlaneList';
@@ -17,6 +18,9 @@ const FLIGHT_BOARD_ENABLED = import.meta.env.VITE_FLIGHT_BOARD_ENABLED === '1';
 import ErrorBoundary from './components/ErrorBoundary';
 import { useFlightData } from './hooks/useFlightData';
 import { useI18n } from './hooks/useI18n';
+import { useCompactLayout, isCompactLayout } from './hooks/useCompactLayout';
+import { navigateOverlay, readOverlay } from './utils/overlayHistory';
+import { parseMapView } from './utils/mapView';
 import { useAnomalyStream } from './hooks/useAnomalyStream';
 import { useFlightPhase } from './hooks/useFlightPhase';
 import { logToServer, logger } from './utils/logger';
@@ -30,11 +34,9 @@ import './App.css';
 function parseUrlParams() {
     const params = new URLSearchParams(window.location.search);
     return {
-        icao:  params.get('icao'),
+        icao:  readOverlay(window.location.search).icao,
         stats: params.get('stats') === '1',
-        lat:   params.get('lat')  ? parseFloat(params.get('lat'))    : null,
-        lng:   params.get('lng')  ? parseFloat(params.get('lng'))    : null,
-        zoom:  params.get('zoom') ? parseInt(params.get('zoom'), 10) : null,
+        view:  parseMapView(params.get('lat'), params.get('lng'), params.get('zoom')),
     };
 }
 
@@ -43,26 +45,16 @@ function setUrlStats(on) {
     if (on) params.set('stats', '1');
     else params.delete('stats');
     const qs = params.toString();
-    window.history.replaceState(null, '', qs ? `?${qs}` : window.location.pathname);
+    window.history.replaceState(window.history.state, '', qs ? `?${qs}` : window.location.pathname);
 }
 
 export default function App() {
     const { t, translateMetar } = useI18n();
     const [loading, setLoading] = useState(true);
     const [selectedIcao24, setSelectedIcao24] = useState(null);
-    const [showFullSidebar, setShowFullSidebar] = useState(false);
     const [showSidebar, setShowSidebar] = useState(false);
-    // Mobile/desktop layout switch — must stay in sync with the 768px breakpoint
-    // used by MobileSheet.css, MapView.jsx, and every other component's own
-    // media queries. A mismatch here previously created a 769-960px dead zone
-    // where neither the desktop Sidebar nor the mobile MobileSheet rendered.
-    const [isMobile, setIsMobile] = useState(() => window.innerWidth <= 768);
-    useEffect(() => {
-        const mq = window.matchMedia('(max-width: 768px)');
-        const handler = (e) => setIsMobile(e.matches);
-        mq.addEventListener('change', handler);
-        return () => mq.removeEventListener('change', handler);
-    }, []);
+    const isMobile = useCompactLayout();
+    const [panel, setPanel] = useState(() => readOverlay(window.location.search).panel);
     const [trackPoints, setTrackPoints] = useState([]);
     const trailOwnerRef = useRef(null); // 防止舊 timer / 舊 fetch 污染新選取的軌跡
     const [selectedMetadata, setSelectedMetadata] = useState(null);
@@ -85,7 +77,10 @@ export default function App() {
 
     // [v3.0] Theme system (dark = default, light = optional)
     const [theme, setTheme] = useState(() => {
-        return localStorage.getItem('radar_theme') || 'dark';
+        // Phones start light. Older versions saved radar_theme for every visitor, chosen
+        // or not, so only radar_theme_choice counts as a choice there.
+        const choice = localStorage.getItem('radar_theme_choice');
+        return choice || (isCompactLayout() ? 'light' : localStorage.getItem('radar_theme') || 'dark');
     });
     useEffect(() => {
         const root = document.documentElement;
@@ -94,30 +89,31 @@ export default function App() {
         } else {
             root.removeAttribute('data-theme');
         }
-        localStorage.setItem('radar_theme', theme);
+        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#f6f4ee' : '#1b1f20');
     }, [theme]);
-    const handleToggleTheme = useCallback(() => {
-        setTheme(prev => {
-            const next = prev === 'dark' ? 'light' : 'dark';
-            // Auto-switch map tile to match theme
-            const tileMap = { dark: 'dark', light: 'light' };
-            const newTile = tileMap[next] || next;
-            setMapLayer(newTile);
-            localStorage.setItem('radar_map_layer', newTile);
-            return next;
-        });
-    }, []);
-
     // [v2.9.0] Map tile layer
     const [mapLayer, setMapLayer] = useState(() => {
         const stored = localStorage.getItem('radar_map_layer');
-        if (stored) return stored;
-        return localStorage.getItem('radar_theme') === 'light' ? 'light' : 'dark';
+        // A dark basemap left by the old default must not sit under the light phone interface
+        const leftover = isCompactLayout() && !localStorage.getItem('radar_theme_choice') && (stored === 'dark' || stored === 'light');
+        return (!leftover && stored) || theme;
     });
+    const handleToggleTheme = useCallback(() => {
+        const next = theme === 'dark' ? 'light' : 'dark';
+        setTheme(next);
+        localStorage.setItem('radar_theme_choice', next);
+        // The plain basemaps follow the theme; satellite, street and terrain stay
+        if (mapLayer === 'light' || mapLayer === 'dark') {
+            setMapLayer(next);
+            localStorage.setItem('radar_map_layer', next);
+        }
+    }, [theme, mapLayer]);
+
     const handleMapLayerChange = useCallback((layerId) => {
         setMapLayer(layerId);
         localStorage.setItem('radar_map_layer', layerId);
-    }, []);
+        localStorage.setItem('radar_theme_choice', theme); // keeps this pairing on the next visit
+    }, [theme]);
 
     // [v4.2.0] Anomaly alerts from server SSE
     const [anomalyAlerts, setAnomalyAlerts] = useState([]);
@@ -268,13 +264,30 @@ export default function App() {
         mapInstanceRef.current?.setView([25.17, 121.44], 9);
     }, []);
 
+    const [planeMissing, setPlaneMissing] = useState(false);
+    useEffect(() => {
+        if (!planeMissing) return undefined;
+        const timer = setTimeout(() => setPlaneMissing(false), 8000);
+        return () => clearTimeout(timer);
+    }, [planeMissing]);
+    const panToAircraft = useCallback((icao24) => {
+        fetch(`/api/planes/${encodeURIComponent(icao24)}`)
+            .then(r => r.json())
+            .then(d => {
+                const map = mapInstanceRef.current;
+                if (!d.found) setPlaneMissing(true); // e.g. a livery link to a plane beyond our coverage
+                if (map && d.found && typeof d.lat === 'number' && typeof d.lng === 'number') {
+                    map.setView([d.lat, d.lng], Math.max(map.getZoom(), 9));
+                }
+            })
+            .catch(() => {});
+    }, []);
+
     // 地圖就緒
     const handleMapReady = useCallback((map) => {
         mapInstanceRef.current = map;
         const urlParams = parseUrlParams();
-        if (urlParams.lat !== null && urlParams.lng !== null) {
-            map.setView([urlParams.lat, urlParams.lng], urlParams.zoom || 10);
-        }
+        if (urlParams.view) map.setView([urlParams.view.lat, urlParams.view.lng], urlParams.view.zoom);
         // If ?icao= is set, fetch its position and pan to it so bbox refresh
         // loads the plane into planesDict (it may be outside the initial view).
         // Uses /api/planes/:icao24 (reads masterStateMap directly) — this used
@@ -284,23 +297,23 @@ export default function App() {
         // observed condition), that call silently returned nothing and a
         // Discord alert's deep link would just never navigate anywhere.
         if (urlParams.icao) {
-            fetch(`/api/planes/${urlParams.icao}`)
-                .then(r => r.json())
-                .then(d => {
-                    if (d.found && typeof d.lat === 'number' && typeof d.lng === 'number') {
-                        map.setView([d.lat, d.lng], Math.max(map.getZoom(), 9));
-                    }
-                })
-                .catch(() => {});
+            panToAircraft(urlParams.icao);
+        } else if (!urlParams.view) {
+            // Coming back from another page: same place as before
+            const saved = parseMapView(...(sessionStorage.getItem('radar_view') || '').split(','));
+            if (saved) map.setView([saved.lat, saved.lng], saved.zoom, { animate: false });
         }
         setZoom(map.getZoom());
-    }, []);
+    }, [panToAircraft]);
 
     // 地圖移動 [v2.3.10] 新增防抖處理 (Debounce) 避免頻繁移動造成 API 負載
     const moveTimeoutRef = useRef(null);
     const handleMapMove = useCallback(() => {
         if (mapInstanceRef.current) {
-            setZoom(mapInstanceRef.current.getZoom());
+            const map = mapInstanceRef.current;
+            const { lat, lng } = map.getCenter();
+            setZoom(map.getZoom());
+            sessionStorage.setItem('radar_view', [lat, lng, map.getZoom()].join());
         }
 
         if (moveTimeoutRef.current) clearTimeout(moveTimeoutRef.current);
@@ -322,8 +335,10 @@ export default function App() {
                 setSelectedRoute(null);
             }
             setSelectedIcao24(icao24);
-            setShowFullSidebar(false);
-            if (!isMobile) setShowSidebar(true); // desktop: auto-open sidebar on plane select
+            setShowSidebar(true); // desktop: auto-open sidebar on plane select
+            setPanel(null);
+            urlAutoSelectDoneRef.current = true;
+            navigateOverlay({ icao: icao24 }); // before any await, so closing early cannot be undone
             // Don't auto-enable tracking on click — tracking activates automatically
             // only when the plane drifts near the viewport edge (handled in MapView).
 
@@ -376,14 +391,8 @@ export default function App() {
                     logger.warn('UI', `Route fetch failed for ${plane.callsign}: ${e.message}`);
                     if (trailOwnerRef.current === icao24) setSelectedRoute({ noData: true });
                 });
-
-            // Update URL with pushState so back button works
-            const url = new URL(window.location);
-            url.searchParams.delete('panel'); // icao view replaces any panel
-            url.searchParams.set('icao', icao24);
-            window.history.pushState({ icao: icao24 }, '', url);
         },
-        [fetchTrack, isMobile, sendWorkerMessage]
+        [fetchTrack, sendWorkerMessage]
     );
 
     // UI-only deselect — clears state without touching history (used by popstate handler)
@@ -400,14 +409,21 @@ export default function App() {
         trackStore.setSelected(null);
     }, [sendWorkerMessage]);
 
-    // 取消選擇 — clears state AND pushes history entry
+    // 取消選擇 — clears state AND the address
     const handleDeselectPlane = useCallback(() => {
         clearPlaneState();
-        const url = new URL(window.location);
-        url.searchParams.delete('icao');
-        url.searchParams.delete('panel');
-        window.history.pushState({ icao: null }, '', url);
+        setPanel(null);
+        navigateOverlay(null);
     }, [clearPlaneState]);
+
+    // Phone panels: 'list', 'settings', or null for the bare map
+    const handleOpenPanel = useCallback((name) => {
+        clearPlaneState();
+        setPanel(name);
+        navigateOverlay(name ? { panel: name } : null);
+    }, [clearPlaneState]);
+
+    const getMapBounds = useCallback(() => mapInstanceRef.current?.getBounds(), []);
 
     // Fetch departure airport coords when a plane is selected.
     // Result is also stored in flightDetailsCache so Sidebar can reuse it without a second request.
@@ -472,6 +488,11 @@ export default function App() {
 
     // 當前選中的飛機資料
     const selectedPlane = selectedIcao24 ? planesDict[selectedIcao24] : null;
+    // Phones keep showing the last known data after the map is dragged away.
+    const lastPlaneRef = useRef(null);
+    if (selectedPlane) lastPlaneRef.current = selectedPlane;
+    const shownPlane = selectedPlane
+        || (isMobile && selectedIcao24 && lastPlaneRef.current?.icao24 === selectedIcao24 ? lastPlaneRef.current : null);
 
     // Track points are now delivered via WebSocket push (broadcastTrackPoint backend →
     // flightWorker.js TRACK_POINT → trackPointListenerRef). The old 30s REST polling
@@ -482,12 +503,18 @@ export default function App() {
     // Browser Back / Forward — wired here so planesDictRef is already declared
     useEffect(() => {
         const handlePopState = () => {
-            const { icao } = parseUrlParams();
+            const { icao, panel: urlPanel } = readOverlay(window.location.search);
+            setPanel(urlPanel);
+            setUrlStats(showStats); // the entry we return to may predate the tab change
 
             if (icao) {
                 const plane = planesDictRef.current?.[icao];
                 if (plane) handleSelectPlane(icao, plane);
-                else setSelectedIcao24(icao); // auto-select when plane loads into view
+                else { // not loaded: go there, the effect below selects it once it arrives
+                    clearPlaneState();
+                    urlAutoSelectDoneRef.current = false;
+                    panToAircraft(icao);
+                }
             } else {
                 // No icao — clear plane UI without pushing another history entry
                 clearPlaneState();
@@ -496,7 +523,7 @@ export default function App() {
 
         window.addEventListener('popstate', handlePopState);
         return () => window.removeEventListener('popstate', handlePopState);
-    }, [handleSelectPlane, clearPlaneState]);
+    }, [handleSelectPlane, clearPlaneState, panToAircraft, showStats]);
 
     // [URL ?icao=] Wait for plane to enter planesDict (after map pans to it),
     // then auto-select it. handleMapReady initiates the pan.
@@ -516,11 +543,11 @@ export default function App() {
     // the current BBox (e.g., mid-pan) — do NOT clear the track in that case.
     // We only auto-deselect when the user has NOT pinned the plane (trackMode=false).
     useEffect(() => {
-        if (selectedIcao24 && !planesDict[selectedIcao24] && !trackMode) {
+        if (selectedIcao24 && !planesDict[selectedIcao24] && !trackMode && !isMobile) {
             logger.info('UI', `Auto-deselect: ${selectedIcao24} left BBox (trackMode off)`);
             handleDeselectPlane();
         }
-    }, [planesDict, selectedIcao24, trackMode, handleDeselectPlane]);
+    }, [planesDict, selectedIcao24, trackMode, isMobile, handleDeselectPlane]);
 
     // ── 飛行階段狀態機 (邏輯移至 useFlightPhase hook) ──────────────────────
     useFlightPhase({
@@ -534,8 +561,8 @@ export default function App() {
     });
 
     return (
-        <div className="app">
-            <LoadingScreen visible={loading} />
+        <div className={`app${shownPlane ? ' has-flight' : ''}`}>
+            <LoadingScreen visible={loading && !isMobile} />
 
             <MapView
                 planesDict={planesDict}
@@ -557,7 +584,7 @@ export default function App() {
                 depCoords={depCoords}
             />
 
-            <TopBar
+            {!isMobile && <TopBar
                 planeCount={planeCount}
                 airCount={airCount}
                 groundCount={groundCount}
@@ -575,12 +602,12 @@ export default function App() {
                 onRecenter={handleRecenter}
                 showBoard={showBoard}
                 onToggleBoard={FLIGHT_BOARD_ENABLED ? () => setShowBoard(v => !v) : undefined}
-            />
+            />}
 
             {FLIGHT_BOARD_ENABLED && showBoard && <FlightBoard onClose={() => setShowBoard(false)} isMobile={isMobile} />}
 
             {/* Right Status Column */}
-            <div className="right-hud">
+            {!isMobile && <div className="right-hud">
                 <Dashboard
                     apiStatus={apiStatus}
                     apiStatusClass={apiStatusClass}
@@ -602,7 +629,9 @@ export default function App() {
                         />
                     }
                 />
-            </div>
+            </div>}
+
+            {planeMissing && !selectedIcao24 && <p className="map-notice" role="status">{t('planeMissing')}</p>}
 
             {/* [v3.0] Anomaly Alert Panel */}
             {anomalyAlerts.length > 0 && (
@@ -612,9 +641,9 @@ export default function App() {
                             <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                                 <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
                             </svg>
-                            <span>ALERTS ({anomalyAlerts.length})</span>
+                            <span>{t('alerts')} ({anomalyAlerts.length})</span>
                         </div>
-                        <button onClick={() => setAnomalyAlerts([])} className="anomaly-close">✕</button>
+                        <button onClick={() => setAnomalyAlerts([])} className="anomaly-close" aria-label={t('mClose')}>✕</button>
                     </div>
                     {anomalyAlerts.map((alert, i) => (
                         <div
@@ -629,37 +658,53 @@ export default function App() {
                 </div>
             )}
 
-            {selectedPlane && isMobile && !showFullSidebar && (
-                <MobileSheet
-                    key={selectedIcao24}
-                    plane={selectedPlane}
-                    icao24={selectedIcao24}
-                    metadata={selectedMetadata}
-                    route={selectedRoute}
-                    onClose={handleDeselectPlane}
-                    onExpand={() => setShowFullSidebar(true)}
-                />
-            )}
-
-            {selectedPlane && ((!isMobile && showSidebar) || (isMobile && showFullSidebar)) && (
-                <>
-                    {/* Mobile backdrop — tap outside to close bottom drawer */}
-                    {isMobile && <div className="sidebar-backdrop" onClick={() => setShowFullSidebar(false)} />}
-                    <ErrorBoundary>
-                        <Sidebar
-                            plane={selectedPlane}
+            {isMobile && (
+                <ErrorBoundary>
+                    <MobileChrome
+                        covered={!!shownPlane}
+                        panel={shownPlane ? null : panel}
+                        onOpenPanel={handleOpenPanel}
+                        planesDict={planesDict}
+                        getBounds={getMapBounds}
+                        onSelectPlane={handleSelectPlane}
+                        sseStale={sseStale}
+                        filters={filters}
+                        onFilterChange={handleFilterChange}
+                        mapLayer={mapLayer}
+                        onMapLayerChange={handleMapLayerChange}
+                        theme={theme}
+                        onToggleTheme={handleToggleTheme}
+                    />
+                    {shownPlane && (
+                        <FlightSheet
+                            key={selectedIcao24}
+                            plane={shownPlane}
                             icao24={selectedIcao24}
                             metadata={selectedMetadata}
                             route={selectedRoute}
-                            trackPoints={trackPoints}
-                            onClose={isMobile ? () => setShowFullSidebar(false) : handleDeselectPlane}
+                            outOfView={!selectedPlane}
                             trackMode={trackMode}
                             onToggleTrack={handleToggleTrackMode}
+                            onClose={handleDeselectPlane}
                         />
-                    </ErrorBoundary>
-                </>
+                    )}
+                </ErrorBoundary>
             )}
 
+            {selectedPlane && !isMobile && showSidebar && (
+                <ErrorBoundary>
+                    <Sidebar
+                        plane={selectedPlane}
+                        icao24={selectedIcao24}
+                        metadata={selectedMetadata}
+                        route={selectedRoute}
+                        trackPoints={trackPoints}
+                        onClose={handleDeselectPlane}
+                        trackMode={trackMode}
+                        onToggleTrack={handleToggleTrackMode}
+                    />
+                </ErrorBoundary>
+            )}
 
             {/* Dev Panel — Ctrl+D to toggle */}
             {showDevPanel && (

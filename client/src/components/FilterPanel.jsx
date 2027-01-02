@@ -35,13 +35,13 @@ export const MAP_LAYERS = [
         id: 'street',
         label: 'Street',
         url: 'https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png',
-        attribution: '© OpenStreetMap contributors, © CyclOSM',
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>, <a href="https://www.cyclosm.org" target="_blank" rel="noopener">CyclOSM</a>',
     },
     {
         id: 'terrain',
         label: 'Terrain',
         url: 'https://tile.opentopomap.org/{z}/{x}/{y}.png',
-        attribution: '© OpenTopoMap contributors',
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>, SRTM, <a href="https://opentopomap.org" target="_blank" rel="noopener">OpenTopoMap</a> (CC-BY-SA)',
     },
 ];
 

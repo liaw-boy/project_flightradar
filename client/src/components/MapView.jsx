@@ -1,3 +1,5 @@
+import { getMapInsets, isCompactLayout, prefersReducedMotion } from '../hooks/useCompactLayout';
+import { MAP_LAYERS } from './FilterPanel';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -110,6 +112,17 @@ function reportStalePlane(plane, dataAgeSec) {
     }).catch(() => { /* best-effort — never disrupt rendering over a logging beacon */ });
 }
 
+// How far to pan so a position sits mid-view, or null when it is already at
+// least the given margin inside the part of the map no panel covers.
+function offsetFromView(map, latLng, marginX, marginY) {
+    const inset = getMapInsets();
+    const size = map.getSize();
+    const point = map.latLngToContainerPoint(latLng);
+    const left = inset.left, right = size.x - inset.right, top = inset.top, bottom = size.y - inset.bottom;
+    if (point.x >= left + marginX && point.x <= right - marginX && point.y >= top + marginY && point.y <= bottom - marginY) return null;
+    return point.subtract([(left + right) / 2, (top + bottom) / 2]);
+}
+
 export default function MapView({
     planesDict,
     selectedIcao24,
@@ -210,11 +223,11 @@ export default function MapView({
     // ===== 機場圖標 SVG =====
     function createAirportIcon(type) {
         const size = type === 'large' ? 14 : type === 'medium' ? 10 : 8;
-        // Aero-Tactical Cyan: #22d3ee
+        // Ring and dot in two tones, so it reads on every basemap
         const svg = `
             <svg viewBox="0 0 24 24" width="${size * 2}" height="${size * 2}">
-                <circle cx="12" cy="12" r="10" fill="none" stroke="#22d3ee" stroke-width="1.5" opacity="0.4"/>
-                <circle cx="12" cy="12" r="4" fill="#22d3ee" shadow="0 0 8px #22d3ee"/>
+                <circle cx="12" cy="12" r="6.5" fill="#fffefa" stroke="#1f5f5b" stroke-width="2"/>
+                <circle cx="12" cy="12" r="2.5" fill="#1f5f5b"/>
             </svg>
         `.trim();
         return L.divIcon({ html: svg, className: 'airport-icon', iconSize: [size * 2, size * 2], iconAnchor: [size, size] });
@@ -319,9 +332,8 @@ export default function MapView({
                 // adsb.fi's terms require citing them with a link to their
                 // homepage wherever their data is used (it's a fallback
                 // source here — see services/pollers.js) — this is the one
-                // persistent UI element for it (the mapLayer effect below
-                // only ever swaps the tile URL, never this attribution).
-                // Every basemap option is an Esri arcgisonline layer, which needs its credit too.
+                // persistent UI element for it. The mapLayer effect below keeps
+                // it and swaps in the credit of whichever basemap is showing.
                 attribution: 'Data: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> · Tiles &copy; Esri',
             }
         ).addTo(map);
@@ -681,6 +693,11 @@ export default function MapView({
         if (tileLayerRef.current) {
             tileLayerRef.current.options.maxNativeZoom = TILE_MAX_NATIVE_ZOOM[mapLayer] || 19;
             tileLayerRef.current.setUrl(url);
+            const credit = `Data: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> · ${(MAP_LAYERS.find(l => l.id === mapLayer) || MAP_LAYERS[0]).attribution}`;
+            const control = mapRef.current.attributionControl;
+            control.removeAttribution(tileLayerRef.current.options.attribution);
+            tileLayerRef.current.options.attribution = credit;
+            control.addAttribution(credit);
         }
     }, [mapLayer]);
 
@@ -874,25 +891,16 @@ export default function MapView({
                     const bounds = L.latLngBounds(
                         lats.map((la, i) => [la, unwrapped[i]])
                     );
-                    map.fitBounds(bounds, { padding: [60, 60], maxZoom: 6, animate: true, duration: 0.8 });
+                    const inset = getMapInsets();
+                    map.fitBounds(bounds, { paddingTopLeft: [inset.left + 60, inset.top + 60], paddingBottomRight: [inset.right + 60, inset.bottom + 60], maxZoom: 6, animate: !prefersReducedMotion(), duration: 0.8 });
                     return;
                 }
             }
         }
 
         // Short flight or no track: only pan if plane is off-screen
-        if (map.getBounds().contains(targetLatLng)) return;
-
-        const isMobile = window.innerWidth <= 768;
-        if (isMobile) {
-            const cardH = 110;
-            const zoom = map.getZoom();
-            const pt = map.project(targetLatLng, zoom);
-            const adjustedLatLng = map.unproject(L.point(pt.x, pt.y + cardH / 2), zoom);
-            map.panTo(adjustedLatLng, { animate: true, duration: 0.4, easeLinearity: 0.5 });
-        } else {
-            map.panTo(targetLatLng, { animate: true, duration: 0.5 });
-        }
+        const offset = offsetFromView(map, targetLatLng, 40, 40);
+        if (offset) map.panBy(offset, { animate: !prefersReducedMotion(), duration: 0.5 });
     }, [selectedIcao24]); // Only fire on selection change, not on every plane update
 
     // ===== 動畫引擎與 Canvas 渲染 (Project AERO-SYNC) =====
@@ -1048,20 +1056,12 @@ export default function MapView({
 
             // Smart Camera Pan — only follow when plane drifts near viewport edge.
             // "Near edge" = plane is within 15% of viewport width/height from the border.
-            if (currentSelected && currentPlanes[currentSelected] && !userInteractingRef.current) {
+            // On phones the map only follows when asked to.
+            if (currentSelected && currentPlanes[currentSelected] && !userInteractingRef.current && (trackModeRef.current || !isCompactLayout())) {
                 const sp = currentPlanes[currentSelected];
-                const planePx = map.latLngToContainerPoint([sp.renderLat ?? sp.lat, sp.renderLng ?? sp.lng]);
-                const mapSz = map.getSize();
-                const edgeMarginX = mapSz.x * 0.15;
-                const edgeMarginY = mapSz.y * 0.15;
-                const nearEdge =
-                    planePx.x < edgeMarginX || planePx.x > mapSz.x - edgeMarginX ||
-                    planePx.y < edgeMarginY || planePx.y > mapSz.y - edgeMarginY;
-
-                if (nearEdge) {
-                    map.panTo([sp.renderLat ?? sp.lat, sp.renderLng ?? sp.lng],
-                        { animate: true, duration: 0.6, easeLinearity: 0.5 });
-                }
+                const size = map.getSize();
+                const offset = offsetFromView(map, [sp.renderLat ?? sp.lat, sp.renderLng ?? sp.lng], size.x * 0.15, size.y * 0.15);
+                if (offset) map.panBy(offset, { animate: !prefersReducedMotion(), duration: 0.6, easeLinearity: 0.5 });
             }
 
             // === Canvas Drawing Phase ===
@@ -1735,8 +1735,8 @@ export default function MapView({
 
                             // Shadow
                             const isLight = isLightLayer(mapLayerRef.current);
-                            ctx.shadowColor = isSelected ? 'rgba(34, 211, 238, 0.5)' : (isLight ? 'rgba(0,0,0,0.18)' : 'rgba(0,0,0,0.6)');
-                            ctx.shadowBlur = isSelected ? 10 : 5;
+                            ctx.shadowColor = (isLight ? 'rgba(0,0,0,0.18)' : 'rgba(0,0,0,0.6)');
+                            ctx.shadowBlur = 5;
                             ctx.shadowOffsetY = 2;
 
                             // Background panel

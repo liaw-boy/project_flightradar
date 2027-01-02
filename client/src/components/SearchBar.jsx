@@ -1,17 +1,20 @@
 import React, { useState, useRef, useCallback } from 'react';
 import { Search, X } from 'lucide-react';
 import { useI18n } from '../hooks/useI18n';
+import { getIataFlightNumber } from '../utils/flightUtils';
 import './SearchBar.css';
 
 export default function SearchBar({ planesDict, onSelectPlane }) {
     const [query, setQuery] = useState('');
     const [results, setResults] = useState([]);
     const [activeIdx, setActiveIdx] = useState(-1);
+    const [noMatch, setNoMatch] = useState(false);
     const { t } = useI18n();
     const inputRef = useRef(null);
 
     const doSearch = useCallback((value) => {
         const q = value.toUpperCase().trim();
+        setNoMatch(false);
         if (q.length < 2) { setResults([]); return; }
 
         const matches = [];
@@ -19,6 +22,7 @@ export default function SearchBar({ planesDict, onSelectPlane }) {
             const plane = planesDict[id];
             if (
                 (plane.callsign && plane.callsign.includes(q)) ||
+                getIataFlightNumber(plane.callsign)?.includes(q) ||
                 id.toUpperCase().includes(q) ||
                 (plane.registration && plane.registration.toUpperCase().includes(q)) ||
                 (plane.aircraftType && plane.aircraftType.toUpperCase().includes(q))
@@ -28,6 +32,7 @@ export default function SearchBar({ planesDict, onSelectPlane }) {
             }
         }
         setResults(matches);
+        setNoMatch(matches.length === 0);
         setActiveIdx(-1);
     }, [planesDict]);
 
@@ -41,6 +46,7 @@ export default function SearchBar({ planesDict, onSelectPlane }) {
         onSelectPlane(id, plane);
         setQuery(plane.callsign || id);
         setResults([]);
+        inputRef.current?.blur(); // puts the phone keyboard away
     };
 
     const handleKeyDown = (e) => {
@@ -55,16 +61,19 @@ export default function SearchBar({ planesDict, onSelectPlane }) {
                 handleSelect(results[0].id, results[0].plane);
             }
         } else if (e.key === 'Escape') {
+            e.stopPropagation(); // leaves the open flight alone
             setResults([]);
+            inputRef.current?.blur();
         }
     };
 
     const handleBlur = () => {
         // Delay to allow click on dropdown to fire first
-        setTimeout(() => setResults([]), 150);
+        setTimeout(() => { setResults([]); setNoMatch(false); }, 150);
     };
 
     const handleClear = () => {
+        setNoMatch(false);
         setQuery('');
         setResults([]);
         inputRef.current?.focus();
@@ -87,6 +96,7 @@ export default function SearchBar({ planesDict, onSelectPlane }) {
             <input
                 ref={inputRef}
                 type="text"
+                aria-label={t('searchPlaceholder')}
                 className="search-box"
                 placeholder={t('searchPlaceholder')}
                 value={query}
@@ -101,11 +111,12 @@ export default function SearchBar({ planesDict, onSelectPlane }) {
                     className="search-clear-btn"
                     onMouseDown={(e) => { e.preventDefault(); handleClear(); }}
                     tabIndex={-1}
-                    aria-label="Clear search"
+                    aria-label={t('clearSearch')}
                 >
                     <X size={13} />
                 </button>
             )}
+            {noMatch && <p className="search-dropdown search-none" role="status">{t('searchNone')}</p>}
             {results.length > 0 && (
                 <div className="search-dropdown">
                     {results.map(({ id, plane }, idx) => (
@@ -119,10 +130,10 @@ export default function SearchBar({ planesDict, onSelectPlane }) {
                                 {plane.aircraftType && plane.aircraftType !== 'Unknown' && <span className="sr-type">{plane.aircraftType}</span>}
                                 {plane.registration && plane.registration !== 'N/A' && plane.registration !== 'Unknown' && <span className="sr-reg">{plane.registration}</span>}
                                 {plane.onGround
-                                    ? <span className="sr-ground">GND</span>
+                                    ? <span className="sr-ground">{t('mOnGround')}</span>
                                     // altitude is already feet (alt_baro) — same unit-label bug
                                     // pattern fixed earlier in HoverCard/MapView/PlaneList.
-                                    : <span className="sr-alt">{plane.altitude ? `${Math.round(plane.altitude / 100) * 100}ft` : ''}</span>
+                                    : <span className="sr-alt">{plane.altitude ? `${(Math.round(plane.altitude / 100) * 100).toLocaleString()} ft` : ''}</span>
                                 }
                             </span>
                         </div>

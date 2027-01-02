@@ -158,3 +158,5 @@
         width: 100%;
     }
 }
+
+.search-dropdown.search-none { margin: 0; padding: 14px 16px; color: var(--text-2); font-size: 14px; }

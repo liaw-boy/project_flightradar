@@ -532,41 +532,6 @@
     box-shadow: 0 0 6px var(--accent-dim);
 }
 
-/* Responsive Design: Right HUD */
-@media (max-width: 768px) {
-    .right-hud {
-        display: none !important;
-    }
-}
-
-@media (max-height: 500px) and (orientation: landscape) and (min-width: 700px) {
-    .right-hud {
-        display: flex !important;
-        --hud-w: clamp(220px, 18vw, 280px);
-        top: calc(var(--topbar-h) + 8px);
-        bottom: 8px;
-        right: 8px;
-        gap: 8px;
-    }
-}
-
-/* Responsive Design: Anomaly Panel */
-@media (max-width: 768px) {
-    .anomaly-panel {
-        right: 16px;
-        width: min(300px, calc(100vw - 32px));
-    }
-}
-
-@media (max-width: 600px) {
-    .anomaly-panel {
-        right: 12px;
-        left: 12px;
-        width: auto;
-        top: 68px;
-    }
-}
-
 .altitude-legend {
     position: absolute;
     bottom: 28px;
@@ -590,7 +555,26 @@
 .altitude-legend li { width: 22px; }
 .altitude-legend i { display: block; height: 10px; }
 .altitude-legend b { display: block; margin-top: 4px; font-weight: 500; }
-@media (max-width: 768px) { /* the flight sheet covers the bottom */
-    .altitude-legend { top: calc(var(--topbar-h) + var(--panel-gap)); bottom: auto; left: 50%; }
-    .altitude-legend li { width: clamp(16px, 6vw, 22px); }
+
+.map-notice {
+    position: absolute;
+    top: 76px;
+    left: 50%;
+    z-index: 1100;
+    box-sizing: border-box;
+    width: max-content;
+    max-width: calc(100% - 24px);
+    margin: 0;
+    padding: 10px 14px;
+    transform: translateX(-50%);
+    border: 1px solid #dcd8cc;
+    border-radius: 8px;
+    background: #fffefa;
+    color: #22282b;
+    font-size: 15px;
+}
+
+/* Too narrow for details, list and height key side by side */
+@media (max-width: 1180px) {
+    .has-flight .right-hud { display: none; }
 }

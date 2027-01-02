@@ -556,3 +556,9 @@ export function latLngToGlobalPixels(lat, lng, zoom, outPoint) {
     }
     return { x, y };
 }
+
+/** CPA123 → CX123; null when the airline is not known. */
+export function getIataFlightNumber(callsign) {
+    const [, airline, number] = /^([A-Z]{3})(\d.*)$/.exec((callsign || '').trim()) || [];
+    return ICAO_TO_IATA[airline] ? ICAO_TO_IATA[airline] + number : null;
+}
