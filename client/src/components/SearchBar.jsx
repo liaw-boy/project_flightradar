@@ -11,6 +11,7 @@ export default function SearchBar({ planesDict, onSelectPlane }) {
     const [noMatch, setNoMatch] = useState(false);
     const { t } = useI18n();
     const inputRef = useRef(null);
+    const typedRef = useRef(false); // typed, nothing chosen yet
 
     const doSearch = useCallback((value) => {
         const q = value.toUpperCase().trim();
@@ -38,17 +39,19 @@ export default function SearchBar({ planesDict, onSelectPlane }) {
 
     // At first only the aircraft in view are known, the rest follow within 15 s: fill in late matches
     useEffect(() => {
-        if (results.length === 0 && document.activeElement === inputRef.current) doSearch(query);
+        if (typedRef.current && results.length === 0 && document.hasFocus() && document.activeElement === inputRef.current) doSearch(query);
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [planesDict]);
 
     const handleChange = (e) => {
         const value = e.target.value;
+        typedRef.current = value.trim().length >= 2;
         setQuery(value);
         doSearch(value);
     };
 
     const handleSelect = (id, plane) => {
+        typedRef.current = false;
         onSelectPlane(id, plane);
         setQuery(plane.callsign || id);
         setResults([]);
@@ -79,6 +82,7 @@ export default function SearchBar({ planesDict, onSelectPlane }) {
     };
 
     const handleClear = () => {
+        typedRef.current = false;
         setNoMatch(false);
         setQuery('');
         setResults([]);
@@ -108,6 +112,7 @@ export default function SearchBar({ planesDict, onSelectPlane }) {
                 value={query}
                 onChange={handleChange}
                 onKeyDown={handleKeyDown}
+                onFocus={() => { if (typedRef.current) doSearch(query); }}
                 onBlur={handleBlur}
                 autoComplete="off"
                 style={{ paddingLeft: '40px', paddingRight: query ? '36px' : '18px' }}

@@ -1,6 +1,6 @@
 import { getMapInsets, isCompactLayout, prefersReducedMotion, useSidewaysPhone } from '../hooks/useCompactLayout';
 import { MAP_LAYERS } from './FilterPanel';
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { getAirlineLogoUrl, getAirlineBannerUrl, normalizeLongitude, wrapLngToMap, predictPosition, getAltitudeColor, initAirportDatabase } from '../utils/flightUtils';
@@ -903,14 +903,17 @@ export default function MapView({
         if (offset) map.panBy(offset, { animate: !prefersReducedMotion(), duration: 0.5 });
     }, [selectedIcao24]); // Only fire on selection change, not on every plane update
 
-    // Turning the phone moves the flight sheet to another edge: keep the plane clear of it
+    // Turning the phone moves the flight sheet to another edge: keep the plane clear of it,
+    // unless the map was moved away from it. Layout effect: Leaflet still knows the old size.
     const sideways = useSidewaysPhone();
-    useEffect(() => {
+    useLayoutEffect(() => {
         const map = mapRef.current;
         const plane = planesDictRef.current[selectedIcao24];
         if (!map || !plane || !isCompactLayout()) return;
+        const position = [plane.renderLat ?? plane.lat, plane.renderLng ?? plane.lng];
+        const wasVisible = map.getBounds().contains(position);
         map.invalidateSize({ animate: false });
-        const offset = offsetFromView(map, [plane.renderLat ?? plane.lat, plane.renderLng ?? plane.lng], 40, 40);
+        const offset = wasVisible && offsetFromView(map, position, 40, 40);
         if (offset) map.panBy(offset, { animate: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [sideways]);

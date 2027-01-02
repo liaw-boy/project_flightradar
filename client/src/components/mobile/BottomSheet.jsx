@@ -75,7 +75,9 @@ export default function BottomSheet({ label, expandLabel, collapseLabel, header,
     useEffect(() => () => clearTimeout(closeTimerRef.current), []);
 
     useEffect(() => {
-        if (closingRef.current) settle(detentRef.current);
+        if (!closingRef.current) return;
+        settle(detentRef.current);
+        sheetRef.current.focus({ preventScroll: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [openCount]);
 

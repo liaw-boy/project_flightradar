@@ -32,7 +32,10 @@ export function getMapInsets() {
     // Flight details on the left, the list on the right unless App.css hides it
     const sidebar = Math.min(515, Math.max(375, window.innerWidth * 0.26)) + 20; // --sidebar-w in index.css
     if (!query.matches) return { top: 64, right: window.innerWidth > 1180 ? 340 : 0, bottom: 0, left: sidebar };
-    if (sideways.matches) return { top: 0, right: 0, bottom: 0, left: 360 };
+    if (sideways.matches) {
+        const notch = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--m-safe-left')) || 0;
+        return { top: 0, right: 0, bottom: 0, left: 360 + notch }; // .m-sheet in mobile.css
+    }
     const peek = parseFloat(document.documentElement.style.getPropertyValue('--sheet-peek')) || 0;
     return { top: 72, right: 0, bottom: peek, left: 0 };
 }
