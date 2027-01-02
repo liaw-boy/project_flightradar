@@ -55,6 +55,7 @@ export default function App() {
     const [showSidebar, setShowSidebar] = useState(false);
     const isMobile = useCompactLayout();
     const [panel, setPanel] = useState(() => readOverlay(window.location.search).panel);
+    const [openCount, setOpenCount] = useState(0); // requests to open a phone sheet
     const [trackPoints, setTrackPoints] = useState([]);
     const trailOwnerRef = useRef(null); // 防止舊 timer / 舊 fetch 污染新選取的軌跡
     const [selectedMetadata, setSelectedMetadata] = useState(null);
@@ -335,6 +336,7 @@ export default function App() {
                 setSelectedRoute(null);
             }
             setSelectedIcao24(icao24);
+            setOpenCount(n => n + 1);
             setShowSidebar(true); // desktop: auto-open sidebar on plane select
             setPanel(null);
             urlAutoSelectDoneRef.current = true;
@@ -420,6 +422,7 @@ export default function App() {
     const handleOpenPanel = useCallback((name) => {
         clearPlaneState();
         setPanel(name);
+        setOpenCount(n => n + 1);
         navigateOverlay(name ? { panel: name } : null);
     }, [clearPlaneState]);
 
@@ -662,6 +665,7 @@ export default function App() {
                 <ErrorBoundary>
                     <MobileChrome
                         covered={!!shownPlane}
+                        openCount={openCount}
                         panel={shownPlane ? null : panel}
                         onOpenPanel={handleOpenPanel}
                         planesDict={planesDict}
@@ -678,6 +682,7 @@ export default function App() {
                     {shownPlane && (
                         <FlightSheet
                             key={selectedIcao24}
+                            openCount={openCount}
                             plane={shownPlane}
                             icao24={selectedIcao24}
                             metadata={selectedMetadata}

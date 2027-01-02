@@ -17,7 +17,7 @@ function Row({ label, children }) {
     return children ? <div className="m-row"><dt>{label}</dt><dd>{children}</dd></div> : null;
 }
 
-export default function FlightSheet({ plane, icao24, metadata, route, outOfView, trackMode, onToggleTrack, onClose }) {
+export default function FlightSheet({ plane, icao24, metadata, route, outOfView, trackMode, onToggleTrack, onClose, openCount }) {
     const { t, lang } = useI18n();
     const d = useFlightDetails({ plane, icao24, metadata, route });
     const [liveries, setLiveries] = useState(null);
@@ -71,6 +71,7 @@ export default function FlightSheet({ plane, icao24, metadata, route, outOfView,
             expandLabel={t('mExpand')}
             collapseLabel={t('mCollapse')}
             onClose={onClose}
+            openCount={openCount}
             header={({ close, toggle }) => (
                 <>
                     <div className="m-flight-head">

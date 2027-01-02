@@ -22,7 +22,7 @@ function SheetTitle({ title, note, onClose }) {
     );
 }
 
-function ListSheet({ planesDict, showGround, getBounds, onSelectPlane, onClose }) {
+function ListSheet({ planesDict, showGround, getBounds, onSelectPlane, onClose, openCount }) {
     const { t } = useI18n();
     const [liveries, setLiveries] = useState(null);
     useEffect(() => { getLiveries().then(setLiveries); }, []);
@@ -40,6 +40,7 @@ function ListSheet({ planesDict, showGround, getBounds, onSelectPlane, onClose }
             className="m-panel"
             label={t('mPlanes')}
             onClose={onClose}
+            openCount={openCount}
             header={({ close }) => <SheetTitle title={t('mPlanesInView')} note={planes.length || null} onClose={close} />}
         >
             {planes.length === 0 && <p className="m-empty">{t('mNoPlanes')}</p>}
@@ -81,13 +82,14 @@ function Segmented({ label, value, options, onChange }) {
     );
 }
 
-function SettingsSheet({ filters, onFilterChange, mapLayer, onMapLayerChange, theme, onToggleTheme, onClose }) {
+function SettingsSheet({ filters, onFilterChange, mapLayer, onMapLayerChange, theme, onToggleTheme, onClose, openCount }) {
     const { t, lang, toggleLang } = useI18n();
     return (
         <BottomSheet
             className="m-panel"
             label={t('mSettings')}
             onClose={onClose}
+            openCount={openCount}
             header={({ close }) => <SheetTitle title={t('mSettings')} onClose={close} />}
         >
             <h3>{t('mBasemap')}</h3>
@@ -113,7 +115,7 @@ function SettingsSheet({ filters, onFilterChange, mapLayer, onMapLayerChange, th
     );
 }
 
-export default function MobileChrome({ panel, covered, onOpenPanel, planesDict, getBounds, onSelectPlane, sseStale, ...settings }) {
+export default function MobileChrome({ panel, covered, onOpenPanel, planesDict, getBounds, onSelectPlane, sseStale, openCount, ...settings }) {
     const { t } = useI18n();
     const [dataStale, setDataStale] = useState(false);
     useEffect(() => {
@@ -131,8 +133,8 @@ export default function MobileChrome({ panel, covered, onOpenPanel, planesDict, 
                 <SearchBar planesDict={planesDict} onSelectPlane={onSelectPlane} />
                 {(sseStale || dataStale) && <p className="m-status" role="status">{sseStale ? t('mLiveLost') : t('mDataStale')}</p>}
             </div>
-            {panel === 'list' && <ListSheet planesDict={planesDict} showGround={settings.filters.showGround} getBounds={getBounds} onSelectPlane={onSelectPlane} onClose={close} />}
-            {panel === 'settings' && <SettingsSheet {...settings} onClose={close} />}
+            {panel === 'list' && <ListSheet planesDict={planesDict} showGround={settings.filters.showGround} getBounds={getBounds} onSelectPlane={onSelectPlane} onClose={close} openCount={openCount} />}
+            {panel === 'settings' && <SettingsSheet {...settings} onClose={close} openCount={openCount} />}
             <nav className="m-tabs" inert={covered} aria-label={t('mMenu')}>
                 {tab(null, MapIcon, t('mMap'))}
                 {tab('list', Plane, t('mPlanes'))}

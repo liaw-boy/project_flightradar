@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { Search, X } from 'lucide-react';
 import { useI18n } from '../hooks/useI18n';
 import { getIataFlightNumber } from '../utils/flightUtils';
@@ -32,8 +32,14 @@ export default function SearchBar({ planesDict, onSelectPlane }) {
             }
         }
         setResults(matches);
-        setNoMatch(matches.length === 0);
+        setNoMatch(matches.length === 0 && Object.keys(planesDict).length > 0);
         setActiveIdx(-1);
+    }, [planesDict]);
+
+    // At first only the aircraft in view are known, the rest follow within 15 s: fill in late matches
+    useEffect(() => {
+        if (results.length === 0 && document.activeElement === inputRef.current) doSearch(query);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [planesDict]);
 
     const handleChange = (e) => {
@@ -123,7 +129,7 @@ export default function SearchBar({ planesDict, onSelectPlane }) {
                         <div
                             key={id}
                             className={`search-result-item ${idx === activeIdx ? 'active' : ''}`}
-                            onMouseDown={() => handleSelect(id, plane)}
+                            onMouseDown={(e) => { e.preventDefault(); handleSelect(id, plane); }}
                         >
                             <span className="sr-callsign">{plane.callsign || id.toUpperCase()}</span>
                             <span className="sr-meta">

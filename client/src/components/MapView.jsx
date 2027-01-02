@@ -1,4 +1,4 @@
-import { getMapInsets, isCompactLayout, prefersReducedMotion } from '../hooks/useCompactLayout';
+import { getMapInsets, isCompactLayout, prefersReducedMotion, useSidewaysPhone } from '../hooks/useCompactLayout';
 import { MAP_LAYERS } from './FilterPanel';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import L from 'leaflet';
@@ -902,6 +902,18 @@ export default function MapView({
         const offset = offsetFromView(map, targetLatLng, 40, 40);
         if (offset) map.panBy(offset, { animate: !prefersReducedMotion(), duration: 0.5 });
     }, [selectedIcao24]); // Only fire on selection change, not on every plane update
+
+    // Turning the phone moves the flight sheet to another edge: keep the plane clear of it
+    const sideways = useSidewaysPhone();
+    useEffect(() => {
+        const map = mapRef.current;
+        const plane = planesDictRef.current[selectedIcao24];
+        if (!map || !plane || !isCompactLayout()) return;
+        map.invalidateSize({ animate: false });
+        const offset = offsetFromView(map, [plane.renderLat ?? plane.lat, plane.renderLng ?? plane.lng], 40, 40);
+        if (offset) map.panBy(offset, { animate: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sideways]);
 
     // ===== 動畫引擎與 Canvas 渲染 (Project AERO-SYNC) =====
     useEffect(() => {

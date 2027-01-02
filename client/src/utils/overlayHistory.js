@@ -6,7 +6,8 @@ const key = (o) => (o?.icao ? `icao:${o.icao}` : o?.panel ? `panel:${o.panel}` :
 export function readOverlay(search) {
     const params = new URLSearchParams(search);
     const icao = params.get('icao')?.toLowerCase();
-    return { icao: /^~?[0-9a-f]{6}$/.test(icao) ? icao : null, panel: params.get('panel') };
+    const panel = params.get('panel');
+    return { icao: /^~?[0-9a-f]{6}$/.test(icao) ? icao : null, panel: ['list', 'settings'].includes(panel) ? panel : null };
 }
 
 /** @returns {'none'|'push'|'replace'|'back'} */

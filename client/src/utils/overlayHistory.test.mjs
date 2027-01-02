@@ -28,3 +28,8 @@ test('ignores an aircraft code that is not one', () => {
     assert.equal(readOverlay('?icao=constructor').icao, null);
     assert.equal(readOverlay('?icao=ABC123').icao, 'abc123');
 });
+
+test('ignores a panel that does not exist', () => {
+    assert.equal(readOverlay('?panel=nope').panel, null);
+    assert.equal(readOverlay('?panel=settings').panel, 'settings');
+});

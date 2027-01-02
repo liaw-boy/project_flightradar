@@ -9,16 +9,18 @@ const DRAG_START_PX = 6;
  * A panel that slides up over the map. The finger can take it over at any
  * moment, including while it is still moving.
  * With `peekable`, it first rests showing only its header.
+ * `openCount` rises with every request to open, so one made while closing brings it back.
  */
-export default function BottomSheet({ label, expandLabel, collapseLabel, header, children, onClose, peekable = false, className = '' }) {
+export default function BottomSheet({ label, expandLabel, collapseLabel, header, children, onClose, openCount, peekable = false, className = '' }) {
     const sheetRef = useRef(null);
     const headerRef = useRef(null);
     const bodyRef = useRef(null);
     const dragRef = useRef(null);
     const draggedRef = useRef(false);
     const closeTimerRef = useRef(null);
+    const closingRef = useRef(false);
     const peekRef = useRef(0);
-    const [detent, setDetent] = useState(peekable && !isSidewaysPhone() ? 'peek' : 'full');
+    const [detent, setDetent] = useState(peekable ? 'peek' : 'full');
     const detentRef = useRef(detent);
     const sideways = useSidewaysPhone();
 
@@ -32,6 +34,7 @@ export default function BottomSheet({ label, expandLabel, collapseLabel, header,
         sheet.style.transition = '';
         sheet.style.transform = `translateY(${offsetOf(name)}px)`;
         clearTimeout(closeTimerRef.current);
+        closingRef.current = name === 'closed';
         if (name === 'closed') {
             closeTimerRef.current = setTimeout(onClose, prefersReducedMotion() || isSidewaysPhone() ? 0 : SETTLE_MS);
             return;
@@ -58,7 +61,7 @@ export default function BottomSheet({ label, expandLabel, collapseLabel, header,
 
         const observer = new ResizeObserver(() => {
             measure();
-            if (!dragRef.current) sheet.style.transform = `translateY(${offsetOf(detentRef.current)}px)`;
+            if (!dragRef.current && !closingRef.current) sheet.style.transform = `translateY(${offsetOf(detentRef.current)}px)`;
         });
         observer.observe(headerRef.current);
         observer.observe(sheet);
@@ -71,6 +74,21 @@ export default function BottomSheet({ label, expandLabel, collapseLabel, header,
 
     useEffect(() => () => clearTimeout(closeTimerRef.current), []);
 
+    useEffect(() => {
+        if (closingRef.current) settle(detentRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [openCount]);
+
+    // Fully open, it covers the screen, so what lies behind must not take focus.
+    // Declared before the focus effect: on closing, focus can only return to what is no longer inert.
+    const coversAll = peekable && detent === 'full' && !sideways;
+    useEffect(() => {
+        if (!coversAll) return undefined;
+        const behind = [...sheetRef.current.parentElement.children].filter((el) => el !== sheetRef.current && !el.inert);
+        behind.forEach((el) => { el.inert = true; });
+        return () => behind.forEach((el) => { el.inert = false; });
+    }, [coversAll]);
+
     // Keyboard and screen readers: start in the sheet, go back to where they were.
     useEffect(() => {
         const sheet = sheetRef.current;
@@ -82,15 +100,6 @@ export default function BottomSheet({ label, expandLabel, collapseLabel, header,
             back?.focus({ preventScroll: true });
         };
     }, []);
-
-    // Fully open, it covers the screen, so what lies behind must not take focus.
-    const coversAll = peekable && detent === 'full' && !sideways;
-    useEffect(() => {
-        if (!coversAll) return undefined;
-        const behind = [...sheetRef.current.parentElement.children].filter((el) => el !== sheetRef.current && !el.inert);
-        behind.forEach((el) => { el.inert = true; });
-        return () => behind.forEach((el) => { el.inert = false; });
-    }, [coversAll]);
 
     const onPointerDown = (e) => {
         if (isSidewaysPhone() || !e.isPrimary || e.button !== 0) return;
@@ -150,7 +159,7 @@ export default function BottomSheet({ label, expandLabel, collapseLabel, header,
                 onClickCapture={(e) => { if (draggedRef.current) { e.stopPropagation(); e.preventDefault(); draggedRef.current = false; } }}
             >
                 {peekable
-                    ? <button type="button" className="m-grabber" onClick={toggle} aria-expanded={detent === 'full'} aria-label={detent === 'full' ? collapseLabel : expandLabel} />
+                    ? <button type="button" className="m-grabber" onClick={toggle} aria-expanded={detent === 'full' || sideways} aria-label={detent === 'full' ? collapseLabel : expandLabel} />
                     : <div className="m-grabber" aria-hidden="true" />}
                 {header({ close: () => settle('closed'), toggle })}
             </div>
