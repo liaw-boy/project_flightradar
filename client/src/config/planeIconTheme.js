@@ -14,9 +14,8 @@
 // verified against tar1090's own source, not an approximation: 3 hue anchors
 // linearly interpolated, constant saturation/lightness. Altitudes below the
 // first anchor use its hue; above the last, its hue (see getAltitudeColor).
-// Both the on-map icons (via getAltitudeColor in flightUtils.js) and the
-// bottom altitude legend (AltitudeLegend.jsx) derive their colors from this
-// single ramp.
+// The selected flight's path (via getAltitudeColor in flightUtils.js) and its
+// legend (AltitudeLegend.jsx) both derive their colors from this single ramp.
 export const ALT_STOPS = [
     { alt:   610, h:  20, s: 88, l: 44 }, // orange        — 2,000ft
     { alt:  3048, h: 140, s: 88, l: 44 }, // light green   — 10,000ft
@@ -28,6 +27,23 @@ export const ALT_STOPS = [
 // distinct from "this is the lowest point on the altitude gradient".
 export const GROUND_COLOR = { h: 0, s: 0, l: 45 };
 export const UNKNOWN_ALT_COLOR = { h: 0, s: 0, l: 75 };
+
+// ── Aircraft color: one color per map style ─────────────────────────────────
+// Altitude is shown on the selected flight's path only, never on the icons.
+// Red stays reserved for emergency squawks (7500/7600/7700).
+export const EMERGENCY_COLOR = '#dc2626';
+export const PLANE_COLOR = {
+    light: { air: '#1f4e6b', ground: '#5f6d77' },
+    dark: { air: '#e9dcb8', ground: '#7f8a94' },
+};
+// Satellite and the dark style are the only dark backgrounds.
+export const isLightLayer = (layerId) => ['light', 'street', 'terrain'].includes(layerId);
+
+export function getPlaneColor(plane, isLightMap) {
+    if (plane.isEmergency) return EMERGENCY_COLOR;
+    const colors = isLightMap ? PLANE_COLOR.light : PLANE_COLOR.dark;
+    return plane.onGround ? colors.ground : colors.air;
+}
 
 // ── Icon size: zoom → base pixel size curve ────────────────────────────────
 // adsb.fi/FR24-style. See aircraftIcons.js's getDrawSize() history comment
@@ -71,7 +87,6 @@ export const FOCUS_DIM_OPACITY = 0.3;
 
 // ── Selected-aircraft pulsing glow ring ─────────────────────────────────────
 export const SELECTION_GLOW = {
-    color: '#22d3ee',
     outer: { baseRadius: 14, pulseRadiusRange: 22, pulsePeriodMs: 2000, lineWidth: 1.5, alphaMax: 0.55 },
     inner: { radius: 10, lineWidth: 3, alpha: 0.25 },
 };
@@ -79,7 +94,7 @@ export const SELECTION_GLOW = {
 // ── Icon outline/stroke colors ──────────────────────────────────────────────
 // Dark-mode selected outline is a fixed gold; light-mode selected outline
 // differs by tier (Tier 1 dot uses a fixed amber, Tier 3 vector uses the
-// plane's own altitude color for contrast against the light basemap).
+// plane's own color for contrast against the light basemap).
 export const SELECTED_STROKE_DARK = '#FFD700';
 export const TIER1_SELECTED_STROKE_LIGHT = '#b45309';
 

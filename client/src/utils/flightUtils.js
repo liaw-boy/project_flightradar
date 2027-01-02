@@ -257,41 +257,17 @@ export function getNearestAirport(lat, lng) {
 }
 
 /**
- * SINGLE SOURCE OF TRUTH for aircraft icon color across the whole app.
- * Both the on-map aircraft icons (MapView) and the bottom altitude legend
- * (AltitudeLegend) must derive their colors from this function / the
- * `ALT_STOPS` ramp (config/planeIconTheme.js) it reads from — never hardcode
- * a separate palette.
- *
- * Priority order (highest wins):
- *   1. Emergency (squawk 7500/7600/7700) → fixed alarm red, ignores altitude entirely.
- *   2. Ground / parked                    → the ramp's own GND stop (orange), not an
- *                                            unrelated grey — so a taxiing aircraft's
- *                                            color always matches the legend's "GND" swatch.
- *   3. Airborne                           → smooth HSL interpolation across `ALT_STOPS`.
- *
- * scheme = 'TACTICAL'       → uniform #ffce00 (legacy tactical yellow, altitude-blind)
- * scheme = 'ALTITUDE'       → smooth HSL gradient (default, matches adsb.fi / the legend)
- * scheme = 'ALTITUDE_LIGHT' → same hue ramp, desaturated/darkened for legibility on a
- *                              light basemap — hue still matches the legend at every
- *                              altitude, only saturation/lightness differ.
- *
- * Selection state is intentionally NOT handled here: callers should keep this
- * function's color as the icon fill and layer a separate outline/glow for
- * "selected", so the altitude-color meaning of the icon is never obscured.
+ * Color of one point on the selected flight's path, from the `ALT_STOPS` ramp
+ * (config/planeIconTheme.js). The legend samples this same function. Aircraft
+ * icons do not use it: they have one color, see getPlaneColor.
+ * @param altitude metres
  */
-export function getAltitudeColor(altitude, onGround, isEmergency, scheme = 'ALTITUDE') {
-    if (isEmergency) return '#ef4444';
-    if (scheme === 'TACTICAL') return '#F0C040';
-
-    const isLight = scheme === 'ALTITUDE_LIGHT';
+export function getAltitudeColor(altitude, onGround = false) {
     const stops = ALT_STOPS;
 
     // Ground/unknown are deliberately neutral greys (tar1090's own default),
     // not a ramp color — visually distinct from "lowest point on the gradient".
-    const toCss = (h, s, l) => isLight
-        ? `hsl(${Math.round(h)},${Math.round(s * 0.75)}%,${Math.max(26, Math.round(l * 0.62))}%)`
-        : `hsl(${Math.round(h)},${Math.round(s)}%,${Math.round(l)}%)`;
+    const toCss = (h, s, l) => `hsl(${Math.round(h)},${Math.round(s)}%,${Math.round(l)}%)`;
 
     if (onGround || altitude === 'GROUND') {
         return toCss(GROUND_COLOR.h, GROUND_COLOR.s, GROUND_COLOR.l);
@@ -579,4 +555,10 @@ export function latLngToGlobalPixels(lat, lng, zoom, outPoint) {
         return outPoint;
     }
     return { x, y };
+}
+
+/** CPA123 → CX123; null when the airline is not known. */
+export function getIataFlightNumber(callsign) {
+    const [, airline, number] = /^([A-Z]{3})(\d.*)$/.exec((callsign || '').trim()) || [];
+    return ICAO_TO_IATA[airline] ? ICAO_TO_IATA[airline] + number : null;
 }

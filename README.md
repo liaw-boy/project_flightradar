@@ -60,10 +60,10 @@ AEROSTRAT 是一款專為航空愛好者設計的即時雷達，涵蓋台灣（�
 
 ### 即時雷達追蹤
 - **60fps 平滑動畫** — Canvas 引擎 + 航位推算 (Dead Reckoning)，資料更新間隙不閃爍
-- **金色圖示系統** — 普通飛機金色 (`#D4AF37`)，選中飛機亮金 (`#FFD700`)
+- **單色飛機** — 所有飛機同一個顏色（地面較灰），只有緊急代碼 7500／7600／7700 用紅色
 - **3-Tier 渲染管線** — SVG 精確圖形 > Path2D 嵌入輪廓 > 戰術點陣，自動降級
 - **航跡追蹤** — 顯示歷史軌跡路徑，支援 24 小時歷史回放
-- **高度色彩圖例** — ALTITUDE / TACTICAL / MONO 三種配色方案，底部顯示 ALT 色帶標籤
+- **高度只畫在航跡上** — 點選飛機後，該航班的路徑以顏色標示高度，並顯示對照圖例
 
 ### 資料融合
 - **區域輪詢** — 每 15 秒以 adsb.fi 六個 250 NM 範圍查詢台灣與日本空域，再用空域多邊形過濾；adsb.fi 失敗時退回 adsb.lol（受其每日 500 次限制，最多每 4 分鐘一次）
@@ -85,7 +85,7 @@ AEROSTRAT 是一款專為航空愛好者設計的即時雷達，涵蓋台灣（�
 - WebSocket 斷線超過 8 秒顯示 `LIVE LOST`；後台資料過期顯示 `DATA STALE`
 
 ### 行動裝置支援
-- **MobileSheet** — 底部滑出式面板，顯示飛機詳情與互動操作
+- **mobile/** — 手機介面：搜尋列、底部分頁與可拖曳的詳情面板
 - **響應式佈局** — 桌面側邊欄 / 手機底部 sheet 自動切換
 
 ### 系統監控
@@ -154,7 +154,7 @@ project_aerostrat/
 │   └── __tests__/           # 單元測試 + API 整合測試
 ├── client/
 │   ├── src/
-│   │   ├── components/      # React 元件（MapView、Sidebar、TopBar、MobileSheet 等）
+│   │   ├── components/      # React 元件（MapView、Sidebar、TopBar、mobile/ 等）
 │   │   ├── hooks/           # useI18n、useAnomalyStream、useFlightData 等
 │   │   ├── utils/           # 飛機圖示、渲染工具
 │   │   ├── services/        # DataManager、IndexedDB 快取

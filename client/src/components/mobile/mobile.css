@@ -1,0 +1,264 @@
+/* Phone interface. Everything is scoped to <html data-layout="compact">,
+   set by useCompactLayout.js. Colours follow page-liveries.html. */
+
+html[data-layout="compact"] {
+    --bg: #1b1f20;
+    --surface: #24292a;
+    --surface-solid: #24292a;
+    --surface-raised: #2d3334;
+    --surface-hover: #2d3334;
+    --surface-active: #2f4441;
+    --border: #3d4546;
+    --accent: #93c9c0;
+    --accent-dim: #2f4441;
+    --on-accent: #14302d;
+    --text: #efede5;
+    --text-2: #b5bcba;
+    --text-3: #98a19f;
+    --input-bg: #24292a;
+    --input-border: #3d4546;
+    --input-focus: #93c9c0;
+    --input-shadow: none;
+    --m-route: #e08b73;
+    --m-alert: #f0a08c;
+    --m-alert-bg: #4a2a22;
+    --blur: none;
+    --m-safe-top: env(safe-area-inset-top, 0px);
+    --m-safe-bottom: env(safe-area-inset-bottom, 0px);
+    --m-safe-left: env(safe-area-inset-left, 0px);
+    --m-tabs: calc(56px + var(--m-safe-bottom));
+    overscroll-behavior: none;
+}
+
+html[data-layout="compact"]:root { /* outranks the font settings in index.css */
+    --font-main: 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif;
+    --font-mono: 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif;
+}
+
+html[data-layout="compact"][data-theme="light"] {
+    --bg: #f6f4ee;
+    --surface: #fffefa;
+    --surface-solid: #fffefa;
+    --surface-raised: #f6f4ee;
+    --surface-hover: #f6f4ee;
+    --surface-active: #e1ebe6;
+    --border: #dcd8cc;
+    --accent: #1f5f5b;
+    --accent-dim: #e1ebe6;
+    --on-accent: #fffefa;
+    --text: #22282b;
+    --text-2: #5c6669;
+    --text-3: #687275;
+    --input-bg: #fffefa;
+    --input-border: #dcd8cc;
+    --input-focus: #1f5f5b;
+    --m-route: #a8432f;
+    --m-alert: #a8432f;
+    --m-alert-bg: #f5e4dc;
+}
+
+html[data-layout="compact"] body { overscroll-behavior: none; font-family: var(--font-main); }
+
+[data-layout="compact"] :is(.m-search, .m-sheet, .m-tabs) {
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+    -webkit-tap-highlight-color: transparent;
+}
+:where(.m-search, .m-sheet, .m-tabs) :where(h2, h3, p, ul, dl, dd, figure) { margin: 0; padding: 0; }
+[data-layout="compact"] :is(.m-sheet, .m-tabs) :is(button, a):focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+
+/* ── Search ── */
+.m-search {
+    position: absolute;
+    z-index: 1800;
+    top: calc(12px + var(--m-safe-top));
+    left: calc(12px + var(--m-safe-left));
+    right: 12px;
+}
+.m-search .search-container { position: relative; inset: auto; margin: 0; }
+.m-search .search-box {
+    box-sizing: border-box;
+    height: 48px;
+    border-radius: 10px;
+    font-size: 16px; /* smaller makes iOS zoom the page */
+    text-align: left;
+    box-shadow: 0 2px 8px rgba(20, 30, 30, 0.16);
+}
+.m-search .search-clear-btn { right: 2px; width: 44px; height: 44px; }
+.m-search .search-dropdown { top: calc(100% + 6px); border: 1px solid var(--border); border-radius: 10px; }
+.m-search .search-result-item { min-height: 48px; }
+.m-search .sr-callsign { font-size: 16px; letter-spacing: 0; color: var(--text); }
+.m-search :is(.sr-type, .sr-reg, .sr-alt, .sr-ground) { font-size: 13px; font-weight: 400; color: var(--text-2); background: none; padding: 0; }
+.m-search .sr-meta { gap: 10px; }
+.m-search .m-status {
+    display: inline-block;
+    margin-top: 8px;
+    padding: 6px 12px;
+    border-radius: 8px;
+    background: var(--m-alert-bg);
+    color: var(--m-alert);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+/* ── Tabs ── */
+.m-tabs {
+    position: absolute;
+    z-index: 1950;
+    inset: auto 0 0 0;
+    display: flex;
+    height: var(--m-tabs);
+    padding-bottom: var(--m-safe-bottom);
+    background: var(--surface-solid);
+    border-top: 1px solid var(--border);
+}
+.m-tabs > * {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    border: 0;
+    background: none;
+    color: var(--text-2);
+    font: 500 13px/1.2 var(--font-main);
+    text-decoration: none;
+    cursor: pointer;
+}
+.m-tabs > [aria-current] { color: var(--accent); font-weight: 700; }
+
+/* ── Sheets ── */
+.m-sheet:focus { outline: none; } /* focused by script only, on opening */
+.m-sheet {
+    position: absolute;
+    z-index: 1900;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    background: var(--surface-solid);
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -2px 14px rgba(20, 30, 30, 0.18);
+    transition: transform 280ms cubic-bezier(0.22, 0.8, 0.3, 1);
+    will-change: transform;
+}
+.m-panel { height: min(68dvh, 620px); bottom: var(--m-tabs); }
+.m-flight { z-index: 2000; height: calc(100dvh - var(--m-safe-top) - 8px); padding-bottom: var(--m-safe-bottom); }
+.m-sheet-header { flex: none; padding: 0 16px 14px; touch-action: none; user-select: none; -webkit-user-select: none; }
+.m-sheet-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 24px; }
+.m-grabber { display: grid; align-content: center; width: 100%; height: 22px; padding: 0; border: 0; background: none; }
+.m-grabber::before { content: ''; display: block; width: 36px; height: 4px; margin: 0 auto; border-radius: 2px; background: var(--border); }
+.m-icon-btn {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    border-radius: 10px;
+    background: none;
+    color: var(--text-2);
+    cursor: pointer;
+}
+.m-icon-btn[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent); }
+.m-sheet h3 { margin: 24px 0 4px; font-size: 16px; font-weight: 700; }
+.m-sheet-body > h3:first-child { margin-top: 0; }
+.m-sheet a { color: var(--accent); }
+
+.m-title { display: flex; align-items: center; gap: 8px; }
+.m-title h2 { font-size: 20px; font-weight: 700; }
+.m-title > span { color: var(--text-2); font-size: 16px; }
+.m-title .m-icon-btn { margin: 0 -10px 0 auto; }
+.m-empty { padding: 20px 0; color: var(--text-2); font-size: 15px; }
+
+/* ── Flight ── */
+.m-flight-head { display: flex; align-items: flex-start; margin-right: -10px; }
+.m-flight-id { flex: 1; min-width: 0; }
+.m-flight-id h2 { font-size: 20px; line-height: 1.3; font-weight: 700; }
+.m-flight-id p { display: flex; flex-wrap: wrap; gap: 0 10px; min-height: 21px; color: var(--text-2); font-size: 14px; line-height: 1.5; }
+.m-summary { cursor: pointer; }
+.m-route { display: grid; grid-template-columns: minmax(0, auto) minmax(56px, 1fr) minmax(0, auto); gap: 14px; align-items: start; min-height: 62px; margin-top: 10px; }
+.m-route strong { display: block; font-size: 32px; line-height: 1.15; font-weight: 700; }
+.m-route span { display: block; color: var(--text-2); font-size: 14px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-arr { text-align: right; }
+.m-route-empty { grid-column: 1 / -1; align-self: center; color: var(--text-2); font-size: 15px; }
+.m-progress { position: relative; height: 4px; margin-top: 17px; border-radius: 2px; background: var(--border); }
+.m-progress i { display: block; height: 100%; border-radius: 2px; background: var(--m-route); }
+.m-progress svg { position: absolute; top: 50%; transform: translate(-50%, -50%) rotate(45deg); color: var(--m-route); fill: currentColor; stroke: var(--surface-solid); stroke-width: 1; }
+.m-now { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 12px; margin-top: 12px; }
+.m-now dt { color: var(--text-2); font-size: 13px; }
+.m-now dd { display: flex; align-items: center; gap: 2px; font-size: 17px; font-weight: 600; white-space: nowrap; }
+.m-alert { margin-top: 8px !important; padding: 8px 12px !important; border-radius: 8px; background: var(--m-alert-bg); color: var(--m-alert); font-weight: 700; }
+.m-note { color: var(--text-2); font-size: 14px; }
+.m-livery { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; padding: 4px 14px !important; border-radius: 10px; background: var(--accent-dim); font-size: 15px; }
+.m-livery a { display: inline-flex; align-items: center; min-height: 44px; }
+.m-photo { margin-top: 12px !important; }
+.m-photo img { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; border-radius: 10px; background: var(--surface-raised); }
+.m-photo figcaption { color: var(--text-2); font-size: 13px; }
+.m-photo figcaption a { display: inline-flex; align-items: center; min-height: 44px; color: var(--text-2); }
+.m-row { display: flex; justify-content: space-between; gap: 20px; padding: 11px 0; border-bottom: 1px solid var(--border); font-size: 15px; }
+.m-row dt { flex: none; color: var(--text-2); }
+.m-row dd { min-width: 0; text-align: right; overflow-wrap: anywhere; }
+.m-link-btn { display: flex; align-items: center; justify-content: center; min-height: 48px; margin-top: 24px; border: 1px solid var(--border); border-radius: 10px; font-size: 15px; font-weight: 600; text-decoration: none; }
+
+/* ── Aircraft list ── */
+.m-list { list-style: none; }
+.m-list button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 60px; padding: 8px 0; border: 0; border-bottom: 1px solid var(--border); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.m-list-id { flex: 1; min-width: 0; }
+.m-list-id :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-list-id strong { font-size: 16px; }
+.m-list-id small { color: var(--text-2); font-size: 14px; }
+.m-list-alt { flex: none; font-size: 15px; color: var(--text-2); }
+.m-tag { flex: 0 1 auto; min-width: 0; padding: 2px 8px; border-radius: 5px; background: var(--accent-dim); color: var(--accent); font-size: 13px; font-style: normal; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-tag-alert { background: var(--m-alert-bg); color: var(--m-alert); }
+
+/* ── Settings ── */
+.m-layers { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.m-layers button { padding: 0; border: 0; background: none; color: var(--text-2); font: 500 14px/1.9 var(--font-main); cursor: pointer; }
+.m-layers img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; box-sizing: border-box; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-raised); }
+.m-layers [aria-pressed="true"] { color: var(--accent); font-weight: 700; }
+.m-layers [aria-pressed="true"] img { border: 3px solid var(--accent); }
+.m-setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 56px; border-bottom: 1px solid var(--border); font-size: 16px; }
+.m-setting input { appearance: none; flex: none; position: relative; width: 50px; height: 30px; margin: 0; border-radius: 15px; background: var(--text-3); transition: background 160ms; cursor: pointer; }
+.m-setting input::before { content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fffefa; transition: transform 160ms; }
+.m-setting input:checked { background: var(--accent); }
+.m-setting input:checked::before { transform: translateX(20px); background: var(--on-accent); }
+.m-setting input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.m-segmented { display: flex; padding: 2px; border-radius: 10px; background: var(--surface-active); }
+.m-segmented button { min-width: 72px; min-height: 44px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--text-2); font: 500 15px var(--font-main); cursor: pointer; }
+.m-segmented [aria-pressed="true"] { background: var(--surface-solid); color: var(--accent); font-weight: 700; }
+
+/* ── Map furniture ── */
+.app:has(.m-status) { --m-top: 108px; }
+[data-layout="compact"] .app:has(.anomaly-panel) .altitude-legend { display: none; } /* same spot; alerts matter more */
+[data-layout="compact"] .leaflet-bottom { bottom: var(--m-tabs); transition: bottom 280ms; }
+[data-layout="compact"] .has-flight .leaflet-bottom { bottom: var(--sheet-peek, var(--m-tabs)); }
+[data-layout="compact"] .leaflet-control-zoom { display: none; } /* pinch instead */
+[data-layout="compact"] .altitude-legend { top: calc(var(--m-top, 70px) + var(--m-safe-top)); bottom: auto; left: 50%; font-size: 12px; }
+[data-layout="compact"] .altitude-legend li { width: clamp(16px, 6vw, 22px); }
+[data-layout="compact"] .anomaly-panel { top: calc(var(--m-top, 70px) + var(--m-safe-top)); right: 12px; left: 12px; width: auto; max-height: 30dvh; overflow-y: auto; z-index: 1700; border-color: var(--border); box-shadow: 0 2px 8px rgba(20, 30, 30, 0.16); }
+[data-layout="compact"] .anomaly-header { background: var(--m-alert-bg); border-color: var(--border); color: var(--m-alert); font-size: 14px; letter-spacing: 0; }
+[data-layout="compact"] .anomaly-close { width: 44px; height: 44px; margin: -10px -14px -10px 0; }
+[data-layout="compact"] .anomaly-callsign { font-size: 15px; }
+[data-layout="compact"] .anomaly-msg { font-size: 14px; }
+
+[data-layout="compact"] .map-notice { top: calc(var(--m-top, 70px) + var(--m-safe-top)); }
+
+/* ── Sideways phone: panels become a left column, nothing to drag ── */
+@media (orientation: landscape) and (max-height: 500px) {
+    [data-layout="compact"] .m-sheet { top: 0; right: auto; width: calc(360px + var(--m-safe-left)); height: auto; padding-left: var(--m-safe-left); border-radius: 0; transform: none !important; transition: none; }
+    [data-layout="compact"] .m-panel { bottom: var(--m-tabs); z-index: 1960; }
+    [data-layout="compact"] .m-sheet-header { touch-action: auto; }
+    [data-layout="compact"] .m-grabber { height: 12px; visibility: hidden; }
+    [data-layout="compact"] .m-search { right: auto; width: 320px; }
+    [data-layout="compact"] .has-flight .leaflet-bottom { bottom: var(--m-safe-bottom); }
+    [data-layout="compact"] .has-flight .m-tabs { display: none; }
+    [data-layout="compact"] .has-flight .altitude-legend { top: 12px; left: calc(50% + 180px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .m-sheet, .m-setting input, .m-setting input::before, [data-layout="compact"] .leaflet-bottom { transition: none; }
+}

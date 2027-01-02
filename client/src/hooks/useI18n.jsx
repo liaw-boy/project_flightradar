@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
 
 /**
  * METAR 專用氣象術語字典 (解碼對照表)
@@ -43,6 +43,59 @@ const metarDictionary = {
  */
 const translations = {
     en: {
+        navLiveries: 'Liveries',
+        alerts: 'Alerts',
+        planeMissing: 'This aircraft is outside the area the map covers right now.',
+        clearSearch: 'Clear search',
+        searchNone: 'No match yet. Aircraft update every 15 seconds.',
+        mMenu: 'Main menu',
+        mMap: 'Map',
+        mPlanes: 'Aircraft',
+        mSettings: 'Settings',
+        mPlanesInView: 'Aircraft in view',
+        mNoPlanes: 'No aircraft here. Move or zoom out the map.',
+        mListLimited: 'Showing the first 100. Zoom in to narrow the list.',
+        mOnGround: 'On ground',
+        mFlight: 'Flight',
+        mExpand: 'Show flight details',
+        mCollapse: 'Show less',
+        mClose: 'Close',
+        mShare: 'Share',
+        mCopyLink: 'Copy this link',
+        mEmergency: 'Emergency',
+        mOutOfView: 'No live data right now. Showing the last data received.',
+        mRouteLoading: 'Looking up the route',
+        mRouteUnknown: 'Route unknown',
+        mAltitude: 'Altitude',
+        mSpeed: 'Speed',
+        mRemaining: 'To go',
+        mClimbing: 'climbing',
+        mDescending: 'descending',
+        mAllLiveries: 'All special liveries',
+        mPhotoBy: 'Photo:',
+        mDeparts: 'Departure',
+        mArrives: 'Arrival',
+        mAircraft: 'Aircraft',
+        mOperator: 'Registered operator',
+        mFlightData: 'Flight data',
+        mUpdated: 'Last signal',
+        mBasemap: 'Map style',
+        mLayer_light: 'Light',
+        mLayer_dark: 'Dark',
+        mLayer_satellite: 'Satellite',
+        mLayer_street: 'Street',
+        mLayer_terrain: 'Terrain',
+        mOnMap: 'Show on map',
+        mShowAirports: 'Airports',
+        mShowGround: 'Aircraft on the ground',
+        mDisplay: 'Display',
+        mTheme: 'Theme',
+        mLanguage: 'Language',
+        mLiveLost: 'Live updates lost, reconnecting',
+        mDataStale: 'Aircraft database is out of date',
+        legendAltitude: 'Altitude',
+        legendGround: 'Ground',
+        legendLabel: 'Path colour shows altitude, 0 to 40,000 feet from left to right',
         // Dashboard
         radarSystem: 'AEROSTRAT',
         sysTime: 'SYS.TIME',
@@ -158,6 +211,59 @@ const translations = {
         callsign: 'CALLSIGN',
     },
     cn: {
+        navLiveries: '彩繪機',
+        alerts: '警示',
+        planeMissing: '這架飛機目前不在地圖的收訊範圍內。',
+        clearSearch: '清除搜尋',
+        searchNone: '目前還找不到符合的飛機，資料約每 15 秒更新。',
+        mMenu: '主選單',
+        mMap: '地圖',
+        mPlanes: '飛機',
+        mSettings: '設定',
+        mPlanesInView: '畫面中的飛機',
+        mNoPlanes: '這裡沒有飛機，移動或縮小地圖看看。',
+        mListLimited: '只列出前 100 架，放大地圖可縮小範圍。',
+        mOnGround: '在地面',
+        mFlight: '航班',
+        mExpand: '展開航班詳情',
+        mCollapse: '收合',
+        mClose: '關閉',
+        mShare: '分享',
+        mCopyLink: '複製此連結',
+        mEmergency: '緊急狀況',
+        mOutOfView: '目前收不到即時資料，顯示最後一次的紀錄。',
+        mRouteLoading: '正在查詢航線',
+        mRouteUnknown: '航線未知',
+        mAltitude: '高度',
+        mSpeed: '速度',
+        mRemaining: '剩餘',
+        mClimbing: '爬升中',
+        mDescending: '下降中',
+        mAllLiveries: '看全部彩繪機',
+        mPhotoBy: '攝影',
+        mDeparts: '起飛',
+        mArrives: '抵達',
+        mAircraft: '飛機',
+        mOperator: '登記營運者',
+        mFlightData: '飛行資料',
+        mUpdated: '最後收訊',
+        mBasemap: '底圖',
+        mLayer_light: '淺色',
+        mLayer_dark: '深色',
+        mLayer_satellite: '衛星',
+        mLayer_street: '街道',
+        mLayer_terrain: '地形',
+        mOnMap: '地圖上顯示',
+        mShowAirports: '機場',
+        mShowGround: '地面上的飛機',
+        mDisplay: '外觀',
+        mTheme: '主題',
+        mLanguage: '語言',
+        mLiveLost: '即時更新中斷，正在重新連線',
+        mDataStale: '飛機資料庫已過期',
+        legendAltitude: '高度',
+        legendGround: '地面',
+        legendLabel: '航跡顏色代表高度，由左到右為 0 到 40,000 英尺',
         // Dashboard
         radarSystem: 'AEROSTRAT',
         sysTime: '系統時間',
@@ -294,11 +400,15 @@ const airportNames = {
 const I18nContext = createContext();
 
 export function I18nProvider({ children }) {
-    const [lang, setLang] = useState('en');
+    const [lang, setLang] = useState(() => localStorage.getItem('radar_lang')
+        || (navigator.language?.toLowerCase().startsWith('zh') ? 'cn' : 'en'));
+    useEffect(() => { document.documentElement.lang = lang === 'cn' ? 'zh-TW' : 'en'; }, [lang]);
 
     const toggleLang = useCallback(() => {
-        setLang((prev) => (prev === 'en' ? 'cn' : 'en'));
-    }, []);
+        const next = lang === 'en' ? 'cn' : 'en';
+        localStorage.setItem('radar_lang', next);
+        setLang(next);
+    }, [lang]);
 
     const t = useCallback(
         (key, data) => {

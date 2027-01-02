@@ -1,9 +1,11 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { getMapInsets, isCompactLayout, prefersReducedMotion, useSidewaysPhone } from '../hooks/useCompactLayout';
+import { MAP_LAYERS } from './FilterPanel';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { getAirlineLogoUrl, getAirlineBannerUrl, normalizeLongitude, wrapLngToMap, predictPosition, getAltitudeColor, initAirportDatabase } from '../utils/flightUtils';
 import { processTrailPath } from '../utils/trailSpline';
-import { getAircraftScale, getDrawSize, getDynamicImage, getDynamicImageBBox, prewarmExactSvg, ICON_SCALE_VERSION } from '../utils/aircraftIcons';
+import { getAircraftScale, getDrawSize, ICON_SCALE_VERSION } from '../utils/aircraftIcons';
 import { dataManager } from '../services/dataManager';
 import { enrichPlaneDetails, getEnrichedData } from '../services/staticOsintCache';
 import HoverCard from './HoverCard';
@@ -38,6 +40,8 @@ import {
     TIER1_DOT,
     TIER1_MAX_DRAW_SIZE,
     TIER4_FALLBACK_RADIUS,
+    getPlaneColor,
+    isLightLayer,
 } from '../config/planeIconTheme';
 
 
@@ -59,11 +63,10 @@ import {
 // proven, battle-tested behavior; re-enable this only after the model-blend
 // path has been independently validated to not reproduce those two bugs.
 // [Task B — experimental] Resolves a CSS color string (hex or hsl(), as
-// returned by getAltitudeColor) to normalized [r,g,b] floats for the WebGL
+// returned by getPlaneColor) to normalized [r,g,b] floats for the WebGL
 // instance color attribute, via an offscreen 1x1 canvas — the browser's own
 // CSS color parser, so it stays correct for any format without hand-rolling
-// hsl->rgb math. Memoized since the altitude color ramp only produces a
-// small, highly-repeated set of distinct strings per frame.
+// hsl->rgb math. Memoized: only a handful of distinct strings exist.
 function _webglColorToRGBA(cssColor, cache, ctxRef) {
     let hit = cache.get(cssColor);
     if (hit) return hit;
@@ -109,6 +112,17 @@ function reportStalePlane(plane, dataAgeSec) {
     }).catch(() => { /* best-effort — never disrupt rendering over a logging beacon */ });
 }
 
+// How far to pan so a position sits mid-view, or null when it is already at
+// least the given margin inside the part of the map no panel covers.
+function offsetFromView(map, latLng, marginX, marginY) {
+    const inset = getMapInsets();
+    const size = map.getSize();
+    const point = map.latLngToContainerPoint(latLng);
+    const left = inset.left, right = size.x - inset.right, top = inset.top, bottom = size.y - inset.bottom;
+    if (point.x >= left + marginX && point.x <= right - marginX && point.y >= top + marginY && point.y <= bottom - marginY) return null;
+    return point.subtract([(left + right) / 2, (top + bottom) / 2]);
+}
+
 export default function MapView({
     planesDict,
     selectedIcao24,
@@ -121,7 +135,6 @@ export default function MapView({
     onMapReady,
     onMapMove,
     onUsageUpdate,
-    colorScheme = 'TACTICAL',
     mapLayer = 'dark',
     trackMode = false,
     t,
@@ -172,7 +185,6 @@ export default function MapView({
     const trackModeRef = useRef(trackMode);  // [v3.0] ref for animation loop
     const trackPointsRef = useRef(trackPoints);   // [v3.1] ref for animation loop
     const onUsageUpdateRef = useRef(onUsageUpdate);
-    const colorSchemeRef = useRef(colorScheme);
     const mapLayerRef = useRef(mapLayer);    // [v3.0] for canvas loop theme-aware coloring
     const filtersRef = useRef(filters);
 
@@ -200,7 +212,6 @@ export default function MapView({
 
     useEffect(() => { trackPointsRef.current = trackPoints; }, [trackPoints]);
     useEffect(() => { onUsageUpdateRef.current = onUsageUpdate; }, [onUsageUpdate]);
-    useEffect(() => { colorSchemeRef.current = colorScheme; }, [colorScheme]);
     useEffect(() => { mapLayerRef.current = mapLayer; }, [mapLayer]);
     useEffect(() => { filtersRef.current = filters; }, [filters]);
 
@@ -212,11 +223,11 @@ export default function MapView({
     // ===== 機場圖標 SVG =====
     function createAirportIcon(type) {
         const size = type === 'large' ? 14 : type === 'medium' ? 10 : 8;
-        // Aero-Tactical Cyan: #22d3ee
+        // Ring and dot in two tones, so it reads on every basemap
         const svg = `
             <svg viewBox="0 0 24 24" width="${size * 2}" height="${size * 2}">
-                <circle cx="12" cy="12" r="10" fill="none" stroke="#22d3ee" stroke-width="1.5" opacity="0.4"/>
-                <circle cx="12" cy="12" r="4" fill="#22d3ee" shadow="0 0 8px #22d3ee"/>
+                <circle cx="12" cy="12" r="6.5" fill="#fffefa" stroke="#1f5f5b" stroke-width="2"/>
+                <circle cx="12" cy="12" r="2.5" fill="#1f5f5b"/>
             </svg>
         `.trim();
         return L.divIcon({ html: svg, className: 'airport-icon', iconSize: [size * 2, size * 2], iconAnchor: [size, size] });
@@ -321,9 +332,8 @@ export default function MapView({
                 // adsb.fi's terms require citing them with a link to their
                 // homepage wherever their data is used (it's a fallback
                 // source here — see services/pollers.js) — this is the one
-                // persistent UI element for it (the mapLayer effect below
-                // only ever swaps the tile URL, never this attribution).
-                // Every basemap option is an Esri arcgisonline layer, which needs its credit too.
+                // persistent UI element for it. The mapLayer effect below keeps
+                // it and swaps in the credit of whichever basemap is showing.
                 attribution: 'Data: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> · Tiles &copy; Esri',
             }
         ).addTo(map);
@@ -683,6 +693,11 @@ export default function MapView({
         if (tileLayerRef.current) {
             tileLayerRef.current.options.maxNativeZoom = TILE_MAX_NATIVE_ZOOM[mapLayer] || 19;
             tileLayerRef.current.setUrl(url);
+            const credit = `Data: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> · ${(MAP_LAYERS.find(l => l.id === mapLayer) || MAP_LAYERS[0]).attribution}`;
+            const control = mapRef.current.attributionControl;
+            control.removeAttribution(tileLayerRef.current.options.attribution);
+            tileLayerRef.current.options.attribution = credit;
+            control.addAttribution(credit);
         }
     }, [mapLayer]);
 
@@ -876,26 +891,32 @@ export default function MapView({
                     const bounds = L.latLngBounds(
                         lats.map((la, i) => [la, unwrapped[i]])
                     );
-                    map.fitBounds(bounds, { padding: [60, 60], maxZoom: 6, animate: true, duration: 0.8 });
+                    const inset = getMapInsets();
+                    map.fitBounds(bounds, { paddingTopLeft: [inset.left + 60, inset.top + 60], paddingBottomRight: [inset.right + 60, inset.bottom + 60], maxZoom: 6, animate: !prefersReducedMotion(), duration: 0.8 });
                     return;
                 }
             }
         }
 
         // Short flight or no track: only pan if plane is off-screen
-        if (map.getBounds().contains(targetLatLng)) return;
-
-        const isMobile = window.innerWidth <= 768;
-        if (isMobile) {
-            const cardH = 110;
-            const zoom = map.getZoom();
-            const pt = map.project(targetLatLng, zoom);
-            const adjustedLatLng = map.unproject(L.point(pt.x, pt.y + cardH / 2), zoom);
-            map.panTo(adjustedLatLng, { animate: true, duration: 0.4, easeLinearity: 0.5 });
-        } else {
-            map.panTo(targetLatLng, { animate: true, duration: 0.5 });
-        }
+        const offset = offsetFromView(map, targetLatLng, 40, 40);
+        if (offset) map.panBy(offset, { animate: !prefersReducedMotion(), duration: 0.5 });
     }, [selectedIcao24]); // Only fire on selection change, not on every plane update
+
+    // Turning the phone moves the flight sheet to another edge: keep the plane clear of it,
+    // unless the map was moved away from it. Layout effect: Leaflet still knows the old size.
+    const sideways = useSidewaysPhone();
+    useLayoutEffect(() => {
+        const map = mapRef.current;
+        const plane = planesDictRef.current[selectedIcao24];
+        if (!map || !plane || !isCompactLayout()) return;
+        const position = [plane.renderLat ?? plane.lat, plane.renderLng ?? plane.lng];
+        const wasVisible = map.getBounds().contains(position);
+        map.invalidateSize({ animate: false });
+        const offset = wasVisible && offsetFromView(map, position, 40, 40);
+        if (offset) map.panBy(offset, { animate: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sideways]);
 
     // ===== 動畫引擎與 Canvas 渲染 (Project AERO-SYNC) =====
     useEffect(() => {
@@ -964,12 +985,6 @@ export default function MapView({
                     enrichPlaneDetails(id).catch(() => {});
                 }
                 plane._activeTypecode = activeTypecode;
-
-                // Pre-warm exact SVG once per typecode — no-op on repeat calls.
-                if (activeTypecode && !plane._svgPrewarmed) {
-                    plane._svgPrewarmed = true;
-                    prewarmExactSvg(activeTypecode);
-                }
 
                 // === Snapshot Interpolation v2.0 ===
                 // Phase 1 (t: 0→1): linear interpolation between two known ADS-B positions.
@@ -1056,20 +1071,12 @@ export default function MapView({
 
             // Smart Camera Pan — only follow when plane drifts near viewport edge.
             // "Near edge" = plane is within 15% of viewport width/height from the border.
-            if (currentSelected && currentPlanes[currentSelected] && !userInteractingRef.current) {
+            // On phones the map only follows when asked to.
+            if (currentSelected && currentPlanes[currentSelected] && !userInteractingRef.current && (trackModeRef.current || !isCompactLayout())) {
                 const sp = currentPlanes[currentSelected];
-                const planePx = map.latLngToContainerPoint([sp.renderLat ?? sp.lat, sp.renderLng ?? sp.lng]);
-                const mapSz = map.getSize();
-                const edgeMarginX = mapSz.x * 0.15;
-                const edgeMarginY = mapSz.y * 0.15;
-                const nearEdge =
-                    planePx.x < edgeMarginX || planePx.x > mapSz.x - edgeMarginX ||
-                    planePx.y < edgeMarginY || planePx.y > mapSz.y - edgeMarginY;
-
-                if (nearEdge) {
-                    map.panTo([sp.renderLat ?? sp.lat, sp.renderLng ?? sp.lng],
-                        { animate: true, duration: 0.6, easeLinearity: 0.5 });
-                }
+                const size = map.getSize();
+                const offset = offsetFromView(map, [sp.renderLat ?? sp.lat, sp.renderLng ?? sp.lng], size.x * 0.15, size.y * 0.15);
+                if (offset) map.panBy(offset, { animate: !prefersReducedMotion(), duration: 0.6, easeLinearity: 0.5 });
             }
 
             // === Canvas Drawing Phase ===
@@ -1318,7 +1325,7 @@ export default function MapView({
                     //   bridge (>1800s gap) → thin gray dashed connector
                     //   stale (300–1800s)  → opacity × 0.4
                     //   opacity           → 25% (oldest) → 100% (newest)
-                    //   color             → getAltitudeColor(seg altitude, scheme)
+                    //   color             → getAltitudeColor(seg altitude)
                     //   curve             → per-segment midpoint quadratic Bézier
 
                     {
@@ -1377,9 +1384,7 @@ export default function MapView({
                                 // getAltitudeColor expects meters — convert.
                                 const altFt = pts[i].seg[3] ?? 0;
                                 const altM  = altFt * 0.3048;
-                                // Track path: light map forces ALTITUDE gradient; dark map respects user scheme
-                                const trailScheme = mapLayerRef.current === 'light' ? 'ALTITUDE' : colorSchemeRef.current;
-                                const color = getAltitudeColor(altM, altM <= 0, false, trailScheme);
+                                const color = getAltitudeColor(altM, altM <= 0);
 
                                 ctx.globalAlpha = alpha;
                                 ctx.strokeStyle = color;
@@ -1545,22 +1550,23 @@ export default function MapView({
                     }
 
 
+                    const planeColor = getPlaneColor(plane, isLightLayer(mapLayerRef.current));
                     // [v12.9] Pulsing glow ring for selected aircraft
                     if (isSelected) {
-                        const { outer, inner, color: glowColor } = SELECTION_GLOW;
+                        const { outer, inner } = SELECTION_GLOW;
                         const pulse = (nowMs % outer.pulsePeriodMs) / outer.pulsePeriodMs;
                         const ringR = outer.baseRadius + pulse * outer.pulseRadiusRange;
                         const ringAlpha = (1 - pulse) * outer.alphaMax;
                         ctx.save();
                         ctx.globalAlpha = ringAlpha;
-                        ctx.strokeStyle = glowColor;
+                        ctx.strokeStyle = planeColor;
                         ctx.lineWidth = outer.lineWidth;
                         ctx.beginPath();
                         ctx.arc(ptX, ptY, ringR, 0, Math.PI * 2);
                         ctx.stroke();
                         // Inner static glow
                         ctx.globalAlpha = inner.alpha;
-                        ctx.strokeStyle = glowColor;
+                        ctx.strokeStyle = planeColor;
                         ctx.lineWidth = inner.lineWidth;
                         ctx.beginPath();
                         ctx.arc(ptX, ptY, inner.radius, 0, Math.PI * 2);
@@ -1586,9 +1592,6 @@ export default function MapView({
                              scaleCacheRef.current.delete(firstKey);
                         }
                     }
-                    // Live aircraft altitude is in feet (ADS-B); convert to meters for color stops.
-                    const _planeScheme = mapLayerRef.current === 'light' ? 'ALTITUDE_LIGHT' : colorSchemeRef.current;
-                    const altColor = getAltitudeColor((plane.altitude || 0) * 0.3048, plane.onGround, plane.isEmergency, _planeScheme);
 
                     // ADS-B heading from adsb.fi/adsb.lol is accurate and current.
                     // Movement-vector derivation was designed for MLAT noise and caused
@@ -1601,7 +1604,7 @@ export default function MapView({
                     // values above — never mutates them, never skips or alters
                     // the Canvas2D tiers below.
                     if (webglActive && webglCount < webglInstances.length / FLOATS_PER_INSTANCE) {
-                        const rgb = _webglColorToRGBA(altColor, webglColorCacheRef.current, webglColorCtxRef);
+                        const rgb = _webglColorToRGBA(planeColor, webglColorCacheRef.current, webglColorCtxRef);
                         // Same typecode-resolution fallback chain as the Canvas2D
                         // Tier-3 path below (getAircraftVectorKey -> resolveTypecodeKey),
                         // mapped to this plane's cell in the WebGL sprite atlas.
@@ -1620,10 +1623,9 @@ export default function MapView({
                         webglCount++;
                     }
 
-                    // ── 3-Tier Render Pipeline ────────────────────────────────
+                    // ── Render Pipeline ────────────────────────────────
                     // Tier 1: Safety dot    — only if drawSize ≤ 3 (should never happen with new minimums)
-                    // Tier 2: GitHub SVG    — exact 1:1 shape (async pre-warmed)
-                    // Tier 3: Path2D embed  — instant, always available fallback
+                    // Tier 3: Path2D silhouette of the aircraft type
 
                     if (drawSize <= TIER1_MAX_DRAW_SIZE) {
                         // ── Tier 1: Tactical Dot ─────────────────────────────
@@ -1635,113 +1637,60 @@ export default function MapView({
                         ctx.beginPath();
                         ctx.arc(ptX, ptY, dotR + TIER1_DOT.darkBorderPad, 0, Math.PI * 2);
                         ctx.fill();
-                        // Colored center — always the altitude-ramp color; selection is
+                        // Colored center — same color as the icon; selection is
                         // conveyed via the outline ring below, never by changing the hue
                         // (keeps this consistent with the Tier 3 icon rendering path).
-                        ctx.fillStyle = altColor;
+                        ctx.fillStyle = planeColor;
                         ctx.beginPath();
                         ctx.arc(ptX, ptY, dotR, 0, Math.PI * 2);
                         ctx.fill();
                         if (isSelected) {
-                            ctx.strokeStyle = mapLayerRef.current === 'light' ? TIER1_SELECTED_STROKE_LIGHT : SELECTED_STROKE_DARK;
+                            ctx.strokeStyle = isLightLayer(mapLayerRef.current) ? TIER1_SELECTED_STROKE_LIGHT : SELECTED_STROKE_DARK;
                             ctx.lineWidth = TIER1_DOT.selectedOutlineWidth;
                             ctx.stroke();
                         }
                         ctx.restore();
                     } else {
-                        // Tier 2 images are pre-colored once per typecode (perf: O(1) lookup
-                        // in the 60fps loop) and only ever baked as TACTICAL-yellow —
-                        // they can't reflect per-plane state. Skip them whenever the
-                        // rendered color would differ from that baked yellow: light map
-                        // mode, non-TACTICAL scheme, on-ground (grey), or emergency (red).
-                        // Falls through to Tier 3, which colors correctly per plane.
-                        const tier2ColorMatches = mapLayerRef.current !== 'light'
-                            && _planeScheme === 'TACTICAL'
-                            && !plane.onGround
-                            && !plane.isEmergency;
-                        const dynImg = tier2ColorMatches ? getDynamicImage(activeTypecode, isSelected) : null;
-                        const dynBBox = dynImg ? getDynamicImageBBox(activeTypecode) : null;
-                        if (dynImg && dynImg.complete && dynBBox) {
-                            // ── Tier 2: 1:1 Exact SVG (pre-warmed, has built-in white outline) ──
-                            // Scale by the measured ink bbox (not a fixed drawSize×drawSize
-                            // stretch) so this tier matches Tier 3's sizing — these scraped
-                            // SVGs have the same wildly inconsistent viewBox padding the
-                            // catalog shapes had (see _measureSvgViewBoxAndInk).
-                            const { vb, ink } = dynBBox;
-                            const maxDim = Math.max(ink[2], ink[3]) || 1;
+                        const vectorKey = getAircraftVectorKey(plane);
+                        const vectorData = vectorPathsMap.get(vectorKey);
+
+                        if (vectorData) {
+                            const { path, vb } = vectorData;
+                            const vbW = vb[2], vbH = vb[3];
+                            const maxDim = Math.max(vbW, vbH) || 1;
                             const canvasScale = drawSize / maxDim;
                             ctx.save();
                             ctx.globalAlpha = opacity;
                             ctx.translate(ptX, ptY);
                             ctx.rotate(angleRad);
                             ctx.scale(canvasScale, canvasScale);
-                            ctx.translate(-(ink[0] + ink[2] / 2), -(ink[1] + ink[3] / 2));
-                            // The rasterized image's own pixel (0,0) corresponds to the SVG's
-                            // viewBox top-left corner — i.e. SVG-space (vb[0], vb[1]), not
-                            // (0,0) — since the ink[]/vb[] coordinates above are both in the
-                            // SVG's native user-space. Drawing at local (0,0) instead of
-                            // (vb[0], vb[1]) silently shifted the whole image by the viewBox's
-                            // origin offset. Harmless for near-symmetric viewBoxes (most types,
-                            // origin close to -width/2), but severe for asymmetric ones — e.g.
-                            // C172's viewBox="-35 -36 80 80" against an 11×8 ink region shifted
-                            // the rendered icon ~35-36 units off from the plane's actual anchor
-                            // point, which combined with the correct-but-large scale factor
-                            // (needed to blow the tiny ink region up to drawSize) made it look
-                            // like a huge, misplaced icon rather than a normally-sized one.
-                            ctx.drawImage(dynImg, vb[0], vb[1], vb[2], vb[3]);
-                            ctx.restore();
-                        } else if (dynImg && dynImg.complete) {
-                            // Measurement unavailable (parse failure) — fall back to the old
-                            // fixed-square draw rather than dropping to Tier 3 unnecessarily.
-                            ctx.save();
-                            ctx.globalAlpha = opacity;
-                            ctx.translate(ptX, ptY);
-                            ctx.rotate(angleRad);
-                            ctx.drawImage(dynImg, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
+                            ctx.translate(-(vb[0] + vbW / 2), -(vb[1] + vbH / 2));
+                            ctx.lineJoin = 'round';
+                            // Pass 1: shadow outline
+                            const isLightMap = isLightLayer(mapLayerRef.current);
+                            ctx.strokeStyle = isLightMap ? SHADOW_STROKE_LIGHT : SHADOW_STROKE_DARK;
+                            ctx.lineWidth = Math.max(OUTLINE_LINE_WIDTH_MIN_PX.shadow, OUTLINE_LINE_WIDTH_PX.shadow / canvasScale);
+                            ctx.stroke(path);
+                            // Pass 2: colored fill
+                            ctx.fillStyle = planeColor;
+                            ctx.fill(path);
+                            // Pass 3: thin contrast outline — white in light mode, yellow in dark
+                            const selectedStroke = isLightMap ? planeColor : SELECTED_STROKE_DARK;
+                            ctx.strokeStyle = isSelected ? selectedStroke : (isLightMap ? planeColor : NORMAL_STROKE_DARK);
+                            ctx.lineWidth = isSelected
+                                ? Math.max(OUTLINE_LINE_WIDTH_MIN_PX.selected, OUTLINE_LINE_WIDTH_PX.selected / canvasScale)
+                                : Math.max(OUTLINE_LINE_WIDTH_MIN_PX.normal, OUTLINE_LINE_WIDTH_PX.normal / canvasScale);
+                            ctx.stroke(path);
                             ctx.restore();
                         } else {
-                            // ── Tier 3: Embedded Path2D Silhouette ───────────
-                            const vectorKey = getAircraftVectorKey(plane);
-                            const vectorData = vectorPathsMap.get(vectorKey);
-
-                            if (vectorData) {
-                                const { path, vb } = vectorData;
-                                const vbW = vb[2], vbH = vb[3];
-                                const maxDim = Math.max(vbW, vbH) || 1;
-                                const canvasScale = drawSize / maxDim;
-                                ctx.save();
-                                ctx.globalAlpha = opacity;
-                                ctx.translate(ptX, ptY);
-                                ctx.rotate(angleRad);
-                                ctx.scale(canvasScale, canvasScale);
-                                ctx.translate(-(vb[0] + vbW / 2), -(vb[1] + vbH / 2));
-                                ctx.lineJoin = 'round';
-                                // Pass 1: shadow outline
-                                const isLightMap = mapLayerRef.current === 'light';
-                                ctx.strokeStyle = isLightMap ? SHADOW_STROKE_LIGHT : SHADOW_STROKE_DARK;
-                                ctx.lineWidth = Math.max(OUTLINE_LINE_WIDTH_MIN_PX.shadow, OUTLINE_LINE_WIDTH_PX.shadow / canvasScale);
-                                ctx.stroke(path);
-                                // Pass 2: colored fill
-                                ctx.fillStyle = altColor;
-                                ctx.fill(path);
-                                // Pass 3: thin contrast outline — white in light mode, yellow in dark
-                                const selectedStroke = isLightMap ? altColor : SELECTED_STROKE_DARK;
-                                ctx.strokeStyle = isSelected ? selectedStroke : (isLightMap ? altColor : NORMAL_STROKE_DARK);
-                                ctx.lineWidth = isSelected
-                                    ? Math.max(OUTLINE_LINE_WIDTH_MIN_PX.selected, OUTLINE_LINE_WIDTH_PX.selected / canvasScale)
-                                    : Math.max(OUTLINE_LINE_WIDTH_MIN_PX.normal, OUTLINE_LINE_WIDTH_PX.normal / canvasScale);
-                                ctx.stroke(path);
-                                ctx.restore();
-                            } else {
-                                // ── Tier 4: Safety fallback dot (resolveTypecodeKey should prevent this) ──
-                                ctx.save();
-                                ctx.globalAlpha = opacity;
-                                ctx.fillStyle = altColor;
-                                ctx.beginPath();
-                                ctx.arc(ptX, ptY, TIER4_FALLBACK_RADIUS, 0, Math.PI * 2);
-                                ctx.fill();
-                                ctx.restore();
-                            }
+                            // ── Tier 4: Safety fallback dot (resolveTypecodeKey should prevent this) ──
+                            ctx.save();
+                            ctx.globalAlpha = opacity;
+                            ctx.fillStyle = planeColor;
+                            ctx.beginPath();
+                            ctx.arc(ptX, ptY, TIER4_FALLBACK_RADIUS, 0, Math.PI * 2);
+                            ctx.fill();
+                            ctx.restore();
                         }
                     }
 
@@ -1800,9 +1749,9 @@ export default function MapView({
                             ctx.globalAlpha = labelAlpha;
 
                             // Shadow
-                            const isLight = mapLayerRef.current === 'light';
-                            ctx.shadowColor = isSelected ? 'rgba(34, 211, 238, 0.5)' : (isLight ? 'rgba(0,0,0,0.18)' : 'rgba(0,0,0,0.6)');
-                            ctx.shadowBlur = isSelected ? 10 : 5;
+                            const isLight = isLightLayer(mapLayerRef.current);
+                            ctx.shadowColor = (isLight ? 'rgba(0,0,0,0.18)' : 'rgba(0,0,0,0.6)');
+                            ctx.shadowBlur = 5;
                             ctx.shadowOffsetY = 2;
 
                             // Background panel
@@ -1830,7 +1779,7 @@ export default function MapView({
 
                             // Border
                             ctx.lineWidth = 1.5;
-                            ctx.strokeStyle = isSelected ? '#22d3ee' : (plane.isEmergency ? '#ef4444' : (isLight ? 'rgba(100,116,139,0.5)' : 'rgba(148, 163, 184, 0.4)'));
+                            ctx.strokeStyle = isSelected ? planeColor : (plane.isEmergency ? '#ef4444' : (isLight ? 'rgba(100,116,139,0.5)' : 'rgba(148, 163, 184, 0.4)'));
                             ctx.stroke();
 
                             ctx.shadowBlur = 0;
@@ -1916,7 +1865,7 @@ export default function MapView({
         <div ref={mapContainerRef} className="map-container">
             {hoveredPlane && hoveredPlane.icao24 !== selectedIcao24 && <HoverCard plane={hoveredPlane} pos={hoverPos} />}
             {/* ClickCard disabled — sidebar opens automatically on plane select */}
-            <AltitudeLegend colorScheme={colorScheme} />
+            {selectedIcao24 && <AltitudeLegend />}
         </div>
     );
 }

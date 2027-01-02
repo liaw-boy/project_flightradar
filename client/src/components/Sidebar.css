@@ -4,7 +4,7 @@
     left: var(--panel-gap);
     width: var(--sidebar-w);
     height: calc(100dvh - var(--topbar-h) - var(--panel-gap) * 2);
-    z-index: 1990; /* above .msheet (1950), below .top-bar (2000) */
+    z-index: 1990; /* below .top-bar (2000) */
     /* Semi-transparent frosted glass base */
     background: var(--surface);
     backdrop-filter: var(--blur);
@@ -1278,87 +1278,6 @@
 .stat-heading { color: var(--text); }
 .stat-climb { color: #10b981; }
 .stat-desc  { color: #f87171; }
-
-/* Mobile backdrop overlay — hidden on desktop */
-.sidebar-backdrop {
-    display: none;
-}
-
-/* 手機 / 平板底部抽屜（對齊 HUD 消失點 768px） */
-@media (max-width: 768px) {
-    /* Backdrop: semi-transparent overlay so tapping outside closes the drawer */
-    .sidebar-backdrop {
-        display: block;
-        position: fixed;
-        inset: 0;
-        background: rgba(0, 0, 0, 0.4);
-        backdrop-filter: blur(2px);
-        -webkit-backdrop-filter: blur(2px);
-        z-index: 1980; /* between .msheet and .sidebar */
-        animation: backdropFadeIn 0.25s ease;
-    }
-
-    @keyframes backdropFadeIn {
-        from { opacity: 0; }
-        to   { opacity: 1; }
-    }
-
-    /* Drag handle pill at top of bottom drawer */
-    .sidebar::before {
-        content: '';
-        display: block;
-        width: 40px;
-        height: 4px;
-        background: var(--border);
-        border-radius: 2px;
-        margin: 10px auto 4px;
-        flex-shrink: 0;
-    }
-
-    .sidebar {
-        width: 100vw;
-        height: 62vh;
-        max-height: calc(100dvh - var(--topbar-h));
-        top: auto;
-        bottom: 0;
-        left: 0;
-        transform: translateY(100%);
-        border: none;
-        border-top: 1px solid var(--border);
-        border-radius: 24px 24px 0 0;
-        box-shadow: var(--shadow);
-        padding-bottom: env(safe-area-inset-bottom, 0px);
-    }
-
-    .sidebar.active {
-        transform: translateY(0);
-    }
-
-    .sb-route-display {
-        flex-direction: column;
-        gap: 12px;
-    }
-
-    .sb-route-center {
-        width: 100%;
-        padding: 10px 0;
-    }
-}
-
-/* 橫向手機/平板：底部抽屜高度縮小避免擋住地圖 */
-@media (max-width: 768px) and (orientation: landscape) {
-    .sidebar {
-        height: 80vh;
-        max-height: calc(100dvh - var(--topbar-h));
-    }
-}
-
-/* 超小手機（<480px）：Sidebar 高度稍小 */
-@media (max-width: 480px) {
-    .sidebar {
-        height: 55vh;
-    }
-}
 
 /* ── Light Mode: 半透明玻璃底層，內部 block 保持不透明 ── */
 :root[data-theme="light"] .sidebar {

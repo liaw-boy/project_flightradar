@@ -112,6 +112,8 @@ export default function TopBar({
 
             {/* Right: Settings & Localization */}
             <div className="top-bar-right">
+                <a className="tb-btn tb-nav" href="/page-liveries.html">{t('navLiveries')}</a>
+
                 {/* 搜尋圖示（只在 ≤850px 且搜尋欄隱藏時顯示） */}
                 <button className="tb-btn tb-search-icon" onClick={() => setShowMobileSearch(true)} aria-label="Search">
                     <Search size={16} />
