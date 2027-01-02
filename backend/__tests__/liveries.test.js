@@ -54,7 +54,7 @@ function savedMark(icao24) {
     try { return JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'))[icao24].notified.callsign; } catch { return null; }
 }
 const heard = (flight, extra = {}) => ({ hex: HEX, flight, lat: 22.4, lon: 116, alt_baro: 30000, seen_pos: 1, ...extra });
-async function round(t) { await t.poll({ gapMs: 0 }); await new Promise(r => setTimeout(r, 15)); return t.snapshot().aircraft[0]; }
+async function round(t) { await t.poll({ gapMs: 0 }); await t.finished(); return t.snapshot().aircraft[0]; }
 
 test('rotations: repeated sessions of one flight count once, most common follower wins', () => {
     const rows = [];
@@ -328,13 +328,15 @@ test('inbound alert: one that fails neither stops the others nor escapes', async
 test('inbound alert: a feed flipping between two flights cannot flood the channel', async () => {
     ROUTES.TST453 = ['VHHH', 'RCKH'];
     const t = tracker();
+    const rounds = [];
     for (let i = 0; i < 90; i++) {
         replies.ac = [heard(i % 2 ? 'TST453' : 'TST452')];
         await t.poll({ gapMs: 0 });
+        rounds.push(t.finished());
         await new Promise(r => setImmediate(r));
         clock.t += 60_000;
     }
-    await new Promise(r => setTimeout(r, 15));
+    await Promise.all(rounds);
     delete ROUTES.TST453;
     expect(alerts).toHaveLength(1);
 });
@@ -349,7 +351,7 @@ test('one request a minute; a refusal opens the breaker instead of retrying', as
     expect(calls.filter(u => /adsb\.fi/.test(u))).toHaveLength(2);
 });
 
-test('a changed list is picked up without a restart; an unreadable one keeps the old', () => {
+test('a changed list is picked up without a restart; an unreadable one keeps the old', async () => {
     const t = tracker();
     list = [...list, { ...list[0], reg: 'X-NEW', icao24: 'abcdef' }];
     clock.t += 11 * 60_000;
@@ -357,8 +359,9 @@ test('a changed list is picked up without a restart; an unreadable one keeps the
     expect(t.snapshot().aircraft).toHaveLength(2);
     list = null;
     clock.t += 11 * 60_000;
-    t.poll({ gapMs: 0 });
+    await t.poll({ gapMs: 0 });
     expect(t.snapshot().aircraft).toHaveLength(2);
+    await t.finished();
 });
 
 test('a broken changes file at startup falls back to the reviewed list', () => {
